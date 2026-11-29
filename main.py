@@ -12,6 +12,7 @@ import uvicorn
 import config
 import database
 from crawler_service import giam_sat_va_tu_phuc_hoi_crawler, keep_alive_render_anti_sleep
+from routers.auth_routes import auth_middleware, router as auth_router
 from routers.crawler_routes import router as crawler_router
 from routers.posts_routes import router as posts_router
 from utils import get_all_crawlers_status
@@ -33,6 +34,8 @@ app.add_middleware(
 
 database.init_db()
 
+app.middleware("http")(auth_middleware)
+app.include_router(auth_router)
 app.include_router(crawler_router)
 app.include_router(posts_router)
 

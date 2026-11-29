@@ -19,7 +19,7 @@ except ImportError:
 
 import config
 from crawler_service import is_scan_budget_exhausted
-from utils import create_http_client, extract_danang_phones_from_text
+from utils import extract_danang_phones_from_text
 
 try:
     sys.stdout.reconfigure(line_buffering=True)
@@ -181,7 +181,7 @@ def extract_public_group_posts(html_str: str, base_group_url: str) -> Tuple[List
 
 class FacebookPublicPhoneCrawler:
     def __init__(self):
-        self.client = create_http_client(timeout=15, cookie_store=False)
+        self.client = primp.Client(impersonate="chrome_131", verify=False, timeout=15, cookie_store=False)
 
     def gui_bai_viet_ve_backend(
         self,

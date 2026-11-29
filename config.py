@@ -26,6 +26,16 @@ os.makedirs(LOGS_DIR, exist_ok=True)
 PORT = int(os.getenv("PORT", "8765"))
 HOST = os.getenv("HOST", "0.0.0.0")
 
+import hashlib as _hashlib
+ADMIN_USER = os.getenv("ADMIN_USER", "admin")
+ADMIN_PASSWORD_SHA256 = (
+    _hashlib.sha256(os.environ["ADMIN_PASSWORD"].encode("utf-8")).hexdigest()
+    if os.getenv("ADMIN_PASSWORD")
+    else "d6af42db2e820f353fa833ea4857152381c36cc9c6186756f6a281ec02fe8cab"
+)
+SESSION_SECRET = os.getenv("SESSION_SECRET", "dnr::" + ADMIN_PASSWORD_SHA256)
+SESSION_TTL_SECONDS = 30 * 24 * 3600
+
 MYSQL_HOST = os.getenv("MYSQL_HOST", "").strip()
 _is_remote_mysql = bool(MYSQL_HOST and MYSQL_HOST not in ("127.0.0.1", "localhost"))
 DB_TYPE = os.getenv("DB_TYPE", "mysql" if _is_remote_mysql else "sqlite").lower()

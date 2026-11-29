@@ -713,61 +713,14 @@ def get_all_crawlers_status() -> dict:
     now = time.time()
     if _crawlers_status_cache is not None and (now - _crawlers_status_time) < 2.0:
         return _crawlers_status_cache
-    try:
-        r = subprocess.run(["pgrep", "-lf", "crawl_"], capture_output=True, text=True, timeout=1.0)
-        out = (r.stdout or "").lower()
-        res = {
-            "facebook": "crawl_facebook_http.py" in out,
-            "threads": "crawl_threads_http.py" in out,
-            "web": "crawl_web_http.py" in out,
-        }
-    except Exception:
-        res = {
-            "facebook": _tien_trinh_dang_chay("crawl_facebook_http.py"),
-            "threads": _tien_trinh_dang_chay("crawl_threads_http.py"),
-            "web": _tien_trinh_dang_chay("crawl_web_http.py"),
-        }
+    res = {
+        "facebook": _tien_trinh_dang_chay("crawl_facebook_http.py"),
+        "threads": _tien_trinh_dang_chay("crawl_threads_http.py"),
+        "web": _tien_trinh_dang_chay("crawl_web_http.py"),
+    }
     _crawlers_status_cache = res
     _crawlers_status_time = now
     return res
-
-
-def create_http_client(timeout: int = 15, cookie_store: bool = False):
-    """Tạo HTTP client tương thích cả primp 0.15.x lẫn primp 1.x+ và tự fallback sang requests.Session."""
-    try:
-        import primp
-        impersonates = (
-            "chrome_145",
-            "chrome_144",
-            "chrome_143",
-            "chrome_142",
-            "chrome_140",
-            "chrome_133",
-            "chrome_131",
-            "chrome_130",
-            "chrome",
-            "random",
-            None,
-        )
-        for imp in impersonates:
-            kw_options = (
-                {"verify": False, "timeout": timeout, "cookie_store": cookie_store},
-                {"verify": False, "timeout": timeout},
-                {"timeout": timeout},
-            )
-            for kw in kw_options:
-                try:
-                    if imp is not None:
-                        return primp.Client(impersonate=imp, **kw)
-                    return primp.Client(**kw)
-                except Exception:
-                    continue
-    except Exception:
-        pass
-    import requests
-    session = requests.Session()
-    session.verify = False
-    return session
 
 
 def _xml_esc(val: str) -> str:

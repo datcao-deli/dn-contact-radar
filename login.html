@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Đăng nhập — Đà Nẵng Contact Radar</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+    background: linear-gradient(180deg, #fef9ec 0%, #fffdf8 45%, #fef3c7 100%);
+    color: #0f172a; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+    -webkit-font-smoothing: antialiased; padding: 20px;
+  }
+  .card {
+    width: 100%; max-width: 380px; background: #fff; border: 1px solid #efe6d5; border-radius: 18px;
+    padding: 32px 28px; box-shadow: 0 2px 6px rgba(180,83,9,.04), 0 18px 40px -10px rgba(180,83,9,.14);
+  }
+  .brand { display: flex; align-items: center; gap: 12px; margin-bottom: 24px; }
+  .logo { width: 44px; height: 44px; border-radius: 50%; background: #fef3c7; border: 2px solid #eab308;
+    display: flex; align-items: center; justify-content: center; font-size: 22px; }
+  h1 { font-size: 19px; font-weight: 800; }
+  .sub { font-size: 13px; color: #64748b; }
+  label { display: block; font-size: 13px; font-weight: 700; color: #475569; margin: 14px 0 6px; }
+  input { width: 100%; height: 42px; border: 1px solid #efe6d5; border-radius: 10px; padding: 0 12px; font-size: 15px; outline: none; }
+  input:focus { border-color: #eab308; box-shadow: 0 0 0 3px #fef3c7; }
+  button { width: 100%; height: 44px; margin-top: 22px; border: none; border-radius: 10px; font-size: 15px; font-weight: 800;
+    color: #fff; background: linear-gradient(180deg, #eab308, #ca8a04); cursor: pointer; }
+  button:disabled { opacity: .6; cursor: wait; }
+  .err { color: #dc2626; font-size: 13px; margin-top: 12px; min-height: 18px; text-align: center; }
+</style>
+</head>
+<body>
+<form class="card" id="loginForm">
+  <div class="brand">
+    <div class="logo">📍</div>
+    <div>
+      <h1>Đà Nẵng Contact Radar</h1>
+      <div class="sub">Đăng nhập quản trị</div>
+    </div>
+  </div>
+  <label for="u">Tài khoản</label>
+  <input id="u" autocomplete="username" required autofocus>
+  <label for="p">Mật khẩu</label>
+  <input id="p" type="password" autocomplete="current-password" required>
+  <button type="submit" id="btn">Đăng nhập</button>
+  <div class="err" id="err"></div>
+</form>
+<script>
+document.getElementById("loginForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const btn = document.getElementById("btn"), err = document.getElementById("err");
+  btn.disabled = true; err.textContent = "";
+  try {
+    const r = await fetch("/api/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ username: document.getElementById("u").value, password: document.getElementById("p").value }),
+    });
+    if (r.ok) { location.href = "/"; return; }
+    err.textContent = (await r.json()).detail || "Đăng nhập thất bại";
+  } catch (_) {
+    err.textContent = "Không kết nối được máy chủ";
+  } finally {
+    btn.disabled = false;
+  }
+});
+</script>
+</body>
+</html>

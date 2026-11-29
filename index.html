@@ -583,6 +583,7 @@
         <span id="botStatusText">Bot đang dừng</span>
       </div>
       <button class="btn" onclick="openSettingsModal()">⚙ Nguồn &amp; Nhật ký</button>
+      <button class="btn btn-ghost" onclick="logoutAdmin()" title="Đăng xuất">⎋ Đăng xuất</button>
     </div>
   </header>
 
@@ -733,6 +734,16 @@
 </div>
 
 <script>
+const _origFetch = window.fetch.bind(window);
+window.fetch = async (...args) => {
+  const r = await _origFetch(...args);
+  if (r.status === 401) { location.href = "/login"; throw new Error("unauthorized"); }
+  return r;
+};
+async function logoutAdmin() {
+  try { await _origFetch("/api/logout", { method: "POST" }); } finally { location.href = "/login"; }
+}
+
 let allRecords = [];
 let filteredRecords = [];
 let selectedPhones = new Set();

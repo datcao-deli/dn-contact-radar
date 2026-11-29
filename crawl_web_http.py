@@ -21,7 +21,6 @@ import database
 from crawler_service import is_scan_budget_exhausted
 from utils import (
     clean_unicode_text,
-    create_http_client,
     detect_district,
     extract_danang_phones_from_text,
     scrape_osm_danang,
@@ -298,7 +297,7 @@ def parse_thuephongtro_detail(html_str: str) -> Tuple[str, str, str, List[str], 
 
 class WebAndOSMPhoneCrawler:
     def __init__(self):
-        self.client = create_http_client(timeout=15, cookie_store=False)
+        self.client = primp.Client(impersonate="chrome_131", verify=False, timeout=15, cookie_store=False)
 
     def gui_bai_viet_ve_backend(
         self,
