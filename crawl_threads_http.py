@@ -18,7 +18,7 @@ except ImportError:
 
 import config
 from crawler_service import is_scan_budget_exhausted
-from utils import extract_danang_phones_from_text
+from utils import create_http_client, extract_danang_phones_from_text
 
 try:
     sys.stdout.reconfigure(line_buffering=True)
@@ -85,7 +85,7 @@ def extract_threads_posts(html_str: str) -> List[Dict[str, str]]:
 
 class ThreadsPublicPhoneCrawler:
     def __init__(self):
-        self.client = primp.Client(impersonate="chrome_131", verify=False, timeout=15)
+        self.client = create_http_client(timeout=15, cookie_store=True)
 
     def gui_bai_viet_ve_backend(self, text: str, query_ref: str, post_url: str, author: str, created_time: str) -> dict:
         payload = {

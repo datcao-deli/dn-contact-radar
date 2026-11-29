@@ -732,6 +732,44 @@ def get_all_crawlers_status() -> dict:
     return res
 
 
+def create_http_client(timeout: int = 15, cookie_store: bool = False):
+    """Tạo HTTP client tương thích cả primp 0.15.x lẫn primp 1.x+ và tự fallback sang requests.Session."""
+    try:
+        import primp
+        impersonates = (
+            "chrome_145",
+            "chrome_144",
+            "chrome_143",
+            "chrome_142",
+            "chrome_140",
+            "chrome_133",
+            "chrome_131",
+            "chrome_130",
+            "chrome",
+            "random",
+            None,
+        )
+        for imp in impersonates:
+            kw_options = (
+                {"verify": False, "timeout": timeout, "cookie_store": cookie_store},
+                {"verify": False, "timeout": timeout},
+                {"timeout": timeout},
+            )
+            for kw in kw_options:
+                try:
+                    if imp is not None:
+                        return primp.Client(impersonate=imp, **kw)
+                    return primp.Client(**kw)
+                except Exception:
+                    continue
+    except Exception:
+        pass
+    import requests
+    session = requests.Session()
+    session.verify = False
+    return session
+
+
 def _xml_esc(val: str) -> str:
     cleaned = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f]", "", str(val or ""))
     return (
