@@ -31,7 +31,7 @@ ADMIN_USER = os.getenv("ADMIN_USER", "admin")
 ADMIN_PASSWORD_SHA256 = (
     _hashlib.sha256(os.environ["ADMIN_PASSWORD"].encode("utf-8")).hexdigest()
     if os.getenv("ADMIN_PASSWORD")
-    else "d6af42db2e820f353fa833ea4857152381c36cc9c6186756f6a281ec02fe8cab"
+    else "199d11f921fc5448ec12fcb6a513da8acadb10ab743bf2362ba426c4c52e2544"
 )
 SESSION_SECRET = os.getenv("SESSION_SECRET", "dnr::" + ADMIN_PASSWORD_SHA256)
 SESSION_TTL_SECONDS = 30 * 24 * 3600
