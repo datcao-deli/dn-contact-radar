@@ -1,0 +1,442 @@
+import queue
+import sqlite3
+from contextlib import contextmanager
+from datetime import datetime, timezone, timedelta
+from threading import Lock
+from typing import Dict, List, Optional
+
+try:
+    import pymysql
+    import pymysql.cursors
+except ImportError:
+    pymysql = None
+
+import config
+
+VN_TZ = timezone(timedelta(hours=7))
+
+
+def now_vn_iso() -> str:
+    return datetime.now(VN_TZ).isoformat(timespec="seconds")
+
+
+def _use_mysql() -> bool:
+    return config.DB_TYPE == "mysql" and bool(config.MYSQL_HOST) and pymysql is not None
+
+
+class MySQLWrapper:
+    def __init__(self, conn):
+        self.conn = conn
+        self.cur = conn.cursor(pymysql.cursors.DictCursor)
+        self.lastrowid = None
+        self.rowcount = 0
+
+    def execute(self, query: str, params=None):
+        if query.strip().upper().startswith("PRAGMA"):
+            return self
+        converted = query.replace("?", "%s")
+        if params is not None:
+            if not isinstance(params, (list, tuple)):
+                params = (params,)
+            self.cur.execute(converted, params)
+        else:
+            self.cur.execute(converted)
+        self.lastrowid = self.cur.lastrowid
+        self.rowcount = self.cur.rowcount
+        return self
+
+    def fetchone(self):
+        return self.cur.fetchone()
+
+    def fetchall(self):
+        return self.cur.fetchall()
+
+    def close(self):
+        self.cur.close()
+
+
+class _MySQLPool:
+    def __init__(self, maxsize: int = 12):
+        self.maxsize = maxsize
+        self._pool: queue.Queue = queue.Queue(maxsize=maxsize)
+        self._lock = Lock()
+        self._count = 0
+
+    def _connect(self, database: Optional[str] = None):
+        ssl_kwargs = {}
+        if config.MYSQL_HOST not in ("127.0.0.1", "localhost"):
+            ssl_kwargs["ssl"] = {"check_hostname": False}
+        return pymysql.connect(
+            host=config.MYSQL_HOST,
+            port=config.MYSQL_PORT,
+            user=config.MYSQL_USER,
+            password=config.MYSQL_PASSWORD,
+            database=database,
+            charset="utf8mb4",
+            connect_timeout=10,
+            read_timeout=20,
+            write_timeout=20,
+            autocommit=False,
+            **ssl_kwargs,
+        )
+
+    def acquire(self):
+        try:
+            conn = self._pool.get_nowait()
+            conn.ping(reconnect=True)
+            return conn
+        except queue.Empty:
+            return self._connect(config.MYSQL_DB)
+        except Exception:
+            return self._connect(config.MYSQL_DB)
+
+    def release(self, conn):
+        try:
+            self._pool.put_nowait(conn)
+        except queue.Full:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+
+_mysql_pool = _MySQLPool()
+
+
+@contextmanager
+def get_db():
+    if _use_mysql():
+        conn = _mysql_pool.acquire()
+        wrapper = MySQLWrapper(conn)
+        try:
+            yield wrapper
+            conn.commit()
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
+        finally:
+            wrapper.close()
+            _mysql_pool.release(conn)
+    else:
+        with config.db_lock:
+            conn = sqlite3.connect(config.DB_PATH, timeout=15)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode = WAL")
+            conn.execute("PRAGMA foreign_keys = ON")
+            try:
+                yield conn
+                conn.commit()
+            finally:
+                conn.close()
+
+
+def normalize_sort_ts(raw_ts: str) -> str:
+    s = (raw_ts or "").strip()
+    if not s:
+        return ""
+    s = s.replace("T", " ")
+    if len(s) >= 19 and s[4] == "-" and s[7] == "-" and s[10] == " ":
+        return s[:19]
+    return ""
+
+
+def init_db() -> None:
+    if _use_mysql():
+        try:
+            boot_conn = _mysql_pool._connect(None)
+            with boot_conn.cursor() as cur:
+                cur.execute(f"CREATE DATABASE IF NOT EXISTS `{config.MYSQL_DB}` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci")
+            boot_conn.commit()
+            boot_conn.close()
+        except Exception:
+            pass
+        with get_db() as db:
+            db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS raw_posts (
+                    id BIGINT PRIMARY KEY AUTO_INCREMENT,
+                    nguon VARCHAR(64) NOT NULL,
+                    source_ref VARCHAR(255) DEFAULT '',
+                    author VARCHAR(255) DEFAULT '',
+                    noi_dung_tho MEDIUMTEXT NOT NULL,
+                    post_url VARCHAR(512) DEFAULT '',
+                    thoi_gian_tao VARCHAR(64) DEFAULT '',
+                    phones_extracted INT DEFAULT 0,
+                    created_at VARCHAR(64) NOT NULL,
+                    INDEX idx_raw_post_url (post_url(255))
+                ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
+                """
+            )
+            db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS phones (
+                    id BIGINT PRIMARY KEY AUTO_INCREMENT,
+                    phone VARCHAR(20) NOT NULL UNIQUE,
+                    prefix VARCHAR(10) NOT NULL,
+                    carrier VARCHAR(64) NOT NULL,
+                    phone_type VARCHAR(32) NOT NULL,
+                    district VARCHAR(128) NOT NULL,
+                    location VARCHAR(255) NOT NULL,
+                    source VARCHAR(128) NOT NULL,
+                    source_url VARCHAR(512) DEFAULT '',
+                    author VARCHAR(255) DEFAULT '',
+                    post_id BIGINT NULL,
+                    status VARCHAR(64) NOT NULL DEFAULT 'Cá nhân',
+                    published_at VARCHAR(64) DEFAULT '',
+                    exported_at VARCHAR(64) DEFAULT '',
+                    created_at VARCHAR(64) NOT NULL,
+                    updated_at VARCHAR(64) NOT NULL,
+                    INDEX idx_phones_carrier (carrier),
+                    INDEX idx_phones_district (district),
+                    INDEX idx_phones_source (source),
+                    INDEX idx_phones_published (published_at),
+                    INDEX idx_phones_exported (exported_at)
+                ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
+                """
+            )
+        return
+
+    with get_db() as db:
+        db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS raw_posts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                nguon TEXT NOT NULL,
+                source_ref TEXT DEFAULT '',
+                author TEXT DEFAULT '',
+                noi_dung_tho TEXT NOT NULL,
+                post_url TEXT DEFAULT '',
+                thoi_gian_tao TEXT DEFAULT '',
+                phones_extracted INTEGER DEFAULT 0,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS phones (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                phone TEXT NOT NULL UNIQUE,
+                prefix TEXT NOT NULL,
+                carrier TEXT NOT NULL,
+                phone_type TEXT NOT NULL,
+                district TEXT NOT NULL,
+                location TEXT NOT NULL,
+                source TEXT NOT NULL,
+                source_url TEXT DEFAULT '',
+                author TEXT DEFAULT '',
+                post_id INTEGER,
+                status TEXT NOT NULL DEFAULT 'Công khai',
+                published_at TEXT DEFAULT '',
+                exported_at TEXT DEFAULT '',
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        cols = {r[1] for r in db.execute("PRAGMA table_info(phones)").fetchall()}
+        if "published_at" not in cols:
+            db.execute("ALTER TABLE phones ADD COLUMN published_at TEXT DEFAULT ''")
+        if "exported_at" not in cols:
+            db.execute("ALTER TABLE phones ADD COLUMN exported_at TEXT DEFAULT ''")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_phones_carrier ON phones(carrier)")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_phones_district ON phones(district)")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_phones_source ON phones(source)")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_phones_published ON phones(published_at DESC)")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_phones_exported ON phones(exported_at)")
+
+
+def is_duplicate_raw_post(noi_dung_tho: str, post_url: str = "") -> bool:
+    clean = (noi_dung_tho or "").strip()
+    if not clean:
+        return True
+    with get_db() as db:
+        if post_url:
+            r = db.execute("SELECT id FROM raw_posts WHERE post_url = ? LIMIT 1", (post_url,)).fetchone()
+            if r:
+                return True
+        r2 = db.execute("SELECT id FROM raw_posts WHERE noi_dung_tho = ? LIMIT 1", (clean,)).fetchone()
+        return r2 is not None
+
+
+def insert_raw_post(
+    nguon: str,
+    noi_dung_tho: str,
+    source_ref: str = "",
+    author: str = "",
+    post_url: str = "",
+    thoi_gian_tao: str = "",
+    phones_extracted: int = 0,
+) -> int:
+    ts = now_vn_iso()
+    with get_db() as db:
+        cur = db.execute(
+            """
+            INSERT INTO raw_posts (nguon, source_ref, author, noi_dung_tho, post_url, thoi_gian_tao, phones_extracted, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (nguon, source_ref, author, noi_dung_tho.strip(), post_url, thoi_gian_tao or ts, phones_extracted, ts),
+        )
+        return int(cur.lastrowid)
+
+
+def upsert_phones_batch(records: List[Dict], post_id: Optional[int] = None, published_at: str = "") -> Dict[str, int]:
+    ts = now_vn_iso()
+    fallback_pub = normalize_sort_ts(published_at) or normalize_sort_ts(ts)
+    added = 0
+    duplicates = 0
+    with get_db() as db:
+        for rec in records:
+            if rec.get("type") == "Cố định 0236" or len(rec.get("phone", "")) != 10:
+                continue
+            phone = rec["phone"]
+            rec_pub = normalize_sort_ts(rec.get("published_at", "")) or fallback_pub
+            existing = db.execute(
+                "SELECT id, district, location, author, published_at FROM phones WHERE phone = ?",
+                (phone,),
+            ).fetchone()
+            if existing:
+                duplicates += 1
+                new_dist = rec.get("district") or existing["district"]
+                new_loc = rec.get("location") or existing["location"]
+                new_auth = rec.get("author") or existing["author"]
+                ex_pub = existing["published_at"] or ""
+                is_newer = bool(rec_pub and (not ex_pub or rec_pub > ex_pub))
+                should_update = (
+                    is_newer
+                    or (existing["district"] == "Đà Nẵng (Chung)" and new_dist != "Đà Nẵng (Chung)")
+                    or (existing["author"] in ("", "Thành viên Facebook", "Facebook Public Search", "Cá nhân (Đà Nẵng)") and new_auth not in ("", "Cá nhân (Đà Nẵng)"))
+                    or (len(new_loc) > len(existing["location"]) and existing["location"] in ("Đà Nẵng", "Đà Nẵng (Chung)"))
+                )
+                if should_update:
+                    db.execute(
+                        """
+                        UPDATE phones
+                        SET district = ?, location = ?, author = ?,
+                            published_at = CASE WHEN ? > COALESCE(published_at, '') THEN ? ELSE published_at END,
+                            source_url = CASE WHEN ? != '' THEN ? ELSE source_url END,
+                            updated_at = ?
+                        WHERE id = ?
+                        """,
+                        (
+                            new_dist, new_loc, new_auth,
+                            rec_pub, rec_pub,
+                            rec.get("source_url", ""), rec.get("source_url", ""),
+                            ts, existing["id"],
+                        ),
+                    )
+                continue
+            db.execute(
+                """
+                INSERT INTO phones (phone, prefix, carrier, phone_type, district, location, source, source_url, author, post_id, status, published_at, exported_at, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    phone,
+                    rec["prefix"],
+                    rec["carrier"],
+                    rec["type"],
+                    rec["district"],
+                    rec["location"],
+                    rec.get("source", "Manual"),
+                    rec.get("source_url", ""),
+                    rec.get("author", "Cá nhân (Đà Nẵng)"),
+                    post_id,
+                    rec.get("status", "Cá nhân"),
+                    rec_pub,
+                    rec.get("exported_at", ""),
+                    rec.get("created_at") or ts,
+                    ts,
+                ),
+            )
+            added += 1
+    return {"added": added, "duplicates": duplicates}
+
+
+def list_all_phones() -> List[Dict]:
+    with get_db() as db:
+        rows = db.execute(
+            """
+            SELECT id, phone, prefix, carrier, phone_type AS type, district, location, source, source_url, author, status, published_at, COALESCE(exported_at, '') AS exported_at, created_at
+            FROM phones
+            WHERE phone_type = 'Di động' AND length(phone) = 10
+            ORDER BY CASE WHEN published_at != '' THEN published_at ELSE replace(substr(created_at, 1, 19), 'T', ' ') END DESC, id DESC
+            """
+        ).fetchall()
+        items = [dict(r) for r in rows]
+        total = len(items)
+        for i, item in enumerate(items):
+            item["seq_id"] = total - i
+        return items
+
+
+def mark_phones_exported(phones: List[str]) -> Dict:
+    clean_phones = list(dict.fromkeys(p.strip() for p in (phones or []) if p and p.strip()))
+    ts = now_vn_iso()
+    if not clean_phones:
+        return {"marked": 0, "exported_at": ts}
+    updated = 0
+    with get_db() as db:
+        for i in range(0, len(clean_phones), 500):
+            chunk = clean_phones[i : i + 500]
+            placeholders = ",".join("?" for _ in chunk)
+            cur = db.execute(
+                f"UPDATE phones SET exported_at = ?, updated_at = ? WHERE phone IN ({placeholders})",
+                [ts, ts, *chunk],
+            )
+            updated += int(cur.rowcount)
+    return {"marked": updated, "exported_at": ts}
+
+
+def unmark_phones_exported(phones: Optional[List[str]] = None) -> int:
+    ts = now_vn_iso()
+    with get_db() as db:
+        if not phones:
+            cur = db.execute("UPDATE phones SET exported_at = '', updated_at = ? WHERE COALESCE(exported_at, '') != ''", (ts,))
+            return int(cur.rowcount)
+        clean_phones = list(dict.fromkeys(p.strip() for p in phones if p and p.strip()))
+        updated = 0
+        for i in range(0, len(clean_phones), 500):
+            chunk = clean_phones[i : i + 500]
+            placeholders = ",".join("?" for _ in chunk)
+            cur = db.execute(
+                f"UPDATE phones SET exported_at = '', updated_at = ? WHERE phone IN ({placeholders})",
+                [ts, *chunk],
+            )
+            updated += int(cur.rowcount)
+        return updated
+
+
+def get_db_stats() -> Dict:
+    with get_db() as db:
+        total_phones = int(db.execute("SELECT COUNT(*) AS cnt FROM phones WHERE phone_type = 'Di động' AND length(phone) = 10").fetchone()["cnt"])
+        exported_phones = int(db.execute("SELECT COUNT(*) AS cnt FROM phones WHERE phone_type = 'Di động' AND length(phone) = 10 AND COALESCE(exported_at, '') != ''").fetchone()["cnt"])
+        total_posts = int(db.execute("SELECT COUNT(*) AS cnt FROM raw_posts").fetchone()["cnt"])
+        by_source_rows = db.execute(
+            "SELECT source, COUNT(*) as cnt FROM phones WHERE phone_type = 'Di động' AND length(phone) = 10 GROUP BY source ORDER BY cnt DESC"
+        ).fetchall()
+        return {
+            "db_engine": "mysql" if _use_mysql() else "sqlite",
+            "total_unique": total_phones,
+            "mobile": total_phones,
+            "exported": exported_phones,
+            "unexported": max(0, total_phones - exported_phones),
+            "landline": 0,
+            "total_posts": total_posts,
+            "by_source": {r["source"]: int(r["cnt"]) for r in by_source_rows},
+        }
+
+
+def clear_all_db() -> None:
+    with get_db() as db:
+        db.execute("DELETE FROM phones")
+        db.execute("DELETE FROM raw_posts")
+
+
+def delete_single_phone(phone: str) -> int:
+    with get_db() as db:
+        cur = db.execute("DELETE FROM phones WHERE phone = ?", (phone,))
+        return int(cur.rowcount)

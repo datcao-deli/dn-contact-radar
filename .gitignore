@@ -1,0 +1,37 @@
+# Logs & Supervisor PIDs
+logs/
+*.log
+*.pid
+.*.pid
+
+# Virtualenv & Python Cache
+.venv/
+venv/
+__pycache__/
+*.pyc
+*.pyo
+.pytest_cache/
+
+# Environment & Secrets
+.env
+.env.*
+!.env.example
+
+# Local SQLite & Scratch Binaries
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+dn_counter
+dn_counter.cpp
+dn_phone_counter.go
+dn_bot/
+server.py
+sample_data.csv
+active_danang.csv
+
+# OS & Editor
+.DS_Store
+.vscode/
+.idea/
