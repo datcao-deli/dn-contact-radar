@@ -6,7 +6,6 @@ import time
 from datetime import datetime, timedelta
 from typing import List, Tuple
 
-import primp
 import requests
 from bs4 import BeautifulSoup
 
@@ -21,6 +20,7 @@ import database
 from crawler_service import is_scan_budget_exhausted
 from utils import (
     clean_unicode_text,
+    create_http_client,
     detect_district,
     extract_danang_phones_from_text,
     scrape_osm_danang,
@@ -297,7 +297,8 @@ def parse_thuephongtro_detail(html_str: str) -> Tuple[str, str, str, List[str], 
 
 class WebAndOSMPhoneCrawler:
     def __init__(self):
-        self.client = primp.Client(impersonate="chrome_131", verify=False, timeout=15, cookie_store=False)
+        self.client = create_http_client(timeout=15, cookie_store=False)
+        self._root_page_cursor = {}
 
     def gui_bai_viet_ve_backend(
         self,
@@ -318,9 +319,15 @@ class WebAndOSMPhoneCrawler:
             "only_danang": True,
         }
         try:
-            r = requests.post(BACKEND_API_URL, json=payload, timeout=15)
+            r = requests.post(
+                BACKEND_API_URL,
+                json=payload,
+                headers={"X-Crawler-Token": config.get_internal_crawler_token()},
+                timeout=15,
+            )
             if r.status_code == 200:
                 return r.json()
+            print(f"⚠️ Backend Web trả HTTP {r.status_code} ({BACKEND_API_URL}): {r.text[:160]}")
             return {"added_phones": 0}
         except Exception as e:
             print(f"⚠️ Lỗi gửi dữ liệu Web về Backend: {e}")
@@ -394,10 +401,20 @@ class WebAndOSMPhoneCrawler:
     def _extract_portal_roots(self, list_urls: List[str], domain: str, extra_defaults: List[str]) -> List[str]:
         roots: List[str] = []
         seen = set()
+        tromoi_rewrite = {
+            "https://tromoi.com/phong-tro/da-nang": "https://tromoi.com/phong-tro-tai-da-nang",
+            "https://tromoi.com/nha-nguyen-can/da-nang": "https://tromoi.com/nha-nguyen-can-tai-da-nang",
+            "https://tromoi.com/can-ho/da-nang": "https://tromoi.com/can-ho-tai-da-nang",
+        }
         for raw in list(list_urls) + list(extra_defaults):
             if domain not in raw:
                 continue
             base = re.sub(r"[?&]page=\d+", "", raw).rstrip("?&")
+            if domain == "tromoi.com":
+                for old_prefix, new_prefix in tromoi_rewrite.items():
+                    if base.startswith(old_prefix):
+                        base = base.replace(old_prefix, new_prefix, 1)
+                        break
             if base not in seen:
                 seen.add(base)
                 roots.append(base)
@@ -417,6 +434,8 @@ class WebAndOSMPhoneCrawler:
         process_fn,
         session_start: float,
         rel_prefix: str = "",
+        max_fresh_per_root: int = 45,
+        max_pages_per_root: int = 20,
     ) -> int:
         added_total = 0
         seen_links = set()
@@ -424,15 +443,39 @@ class WebAndOSMPhoneCrawler:
         for root in roots:
             if is_scan_budget_exhausted(session_start):
                 break
+            is_newest_root = ("moi-nhat" in root or "newest" in root)
+            cursor_page = max(1, int(self._root_page_cursor.get(root, 1)))
+            pages_to_visit: List[int] = []
+            if is_newest_root and cursor_page > 1:
+                pages_to_visit.append(1)
+
             empty_streak = 0
-            page = 1
+            fetched_for_root = 0
+            pages_scanned = 0
+            next_page = cursor_page
+
             while not is_scan_budget_exhausted(session_start):
+                if pages_to_visit:
+                    page = pages_to_visit.pop(0)
+                    is_recheck_p1 = True
+                else:
+                    if fetched_for_root >= max_fresh_per_root or pages_scanned >= max_pages_per_root:
+                        self._root_page_cursor[root] = next_page
+                        break
+                    page = next_page
+                    next_page += 1
+                    pages_scanned += 1
+                    is_recheck_p1 = False
+
                 page_url = self._page_url(root, page)
                 print(f"\n🌐 [{portal_tag}] Trang {page}: {page_url}")
                 try:
                     resp = self.client.get(page_url)
                     if resp.status_code != 200 or not resp.text:
-                        break
+                        if not is_recheck_p1:
+                            self._root_page_cursor[root] = 1
+                            break
+                        continue
                     raw_found = re.findall(link_regex, resp.text)
                     new_on_page = []
                     for item in raw_found:
@@ -442,37 +485,42 @@ class WebAndOSMPhoneCrawler:
                             new_on_page.append(full)
 
                     if not new_on_page:
+                        if is_recheck_p1:
+                            continue
                         empty_streak += 1
                         if empty_streak >= 2:
+                            self._root_page_cursor[root] = 1
                             break
-                        page += 1
                         time.sleep(0.35)
                         continue
 
                     empty_streak = 0
-                    is_newest_feed_p1 = (page == 1 and ("moi-nhat" in root or "newest" in root))
+                    known_urls = database.get_known_urls(new_on_page)
+                    is_newest_feed_p1 = (page == 1 and is_newest_root)
                     if is_newest_feed_p1:
                         fresh_links = list(new_on_page[:10]) + [
-                            d for d in new_on_page[10:] if not database.is_duplicate_raw_post("_url_check_", d)
+                            d for d in new_on_page[10:] if d[:512] not in known_urls
                         ]
                     else:
-                        fresh_links = [d for d in new_on_page if not database.is_duplicate_raw_post("_url_check_", d)]
-                    print(f"  📋 Tìm thấy {len(new_on_page)} tin ({len(fresh_links)} tin kiểm tra)")
+                        fresh_links = [d for d in new_on_page if d[:512] not in known_urls]
+                    print(f"  📋 Tìm thấy {len(new_on_page)} tin ({len(fresh_links)} tin mới kiểm tra)")
 
                     for idx, durl in enumerate(fresh_links, 1):
                         if is_scan_budget_exhausted(session_start):
                             break
                         try:
                             added_total += process_fn(durl, f"[{portal_tag} p{page}:{idx}]")
-                            time.sleep(0.3)
+                            fetched_for_root += 1
+                            time.sleep(0.25)
                         except Exception as e:
                             print(f"  ⚠️ Lỗi tin {durl}: {e}")
 
-                    page += 1
-                    time.sleep(0.4)
+                    time.sleep(0.35)
                 except Exception as e:
                     print(f"  ⚠️ Lỗi tải {page_url}: {e}")
-                    break
+                    if not is_recheck_p1:
+                        self._root_page_cursor[root] = page
+                        break
 
         return added_total
 
@@ -502,16 +550,16 @@ class WebAndOSMPhoneCrawler:
 
     def quet_tromoi_list(self, list_urls: List[str], session_start: float = 0.0) -> int:
         newest_roots = [
-            "https://tromoi.com/phong-tro/da-nang?sort=newest",
-            "https://tromoi.com/nha-nguyen-can/da-nang?sort=newest",
+            "https://tromoi.com/phong-tro-tai-da-nang?sort=newest",
+            "https://tromoi.com/nha-nguyen-can-tai-da-nang?sort=newest",
         ]
         base_roots = self._extract_portal_roots(
             list_urls,
             "tromoi.com",
             [
-                "https://tromoi.com/phong-tro/da-nang",
-                "https://tromoi.com/nha-nguyen-can/da-nang",
-                "https://tromoi.com/can-ho/da-nang",
+                "https://tromoi.com/phong-tro-tai-da-nang",
+                "https://tromoi.com/nha-nguyen-can-tai-da-nang",
+                "https://tromoi.com/can-ho-tai-da-nang",
             ],
         )
         roots = list(dict.fromkeys(newest_roots + base_roots))

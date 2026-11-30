@@ -192,6 +192,7 @@ def init_db() -> None:
                     INDEX idx_phones_carrier (carrier),
                     INDEX idx_phones_district (district),
                     INDEX idx_phones_source (source),
+                    INDEX idx_phones_source_url (source_url(255)),
                     INDEX idx_phones_published (published_at),
                     INDEX idx_phones_exported (exported_at)
                 ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
@@ -242,24 +243,62 @@ def init_db() -> None:
             db.execute("ALTER TABLE phones ADD COLUMN published_at TEXT DEFAULT ''")
         if "exported_at" not in cols:
             db.execute("ALTER TABLE phones ADD COLUMN exported_at TEXT DEFAULT ''")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_raw_post_url ON raw_posts(post_url)")
         db.execute("CREATE INDEX IF NOT EXISTS idx_phones_carrier ON phones(carrier)")
         db.execute("CREATE INDEX IF NOT EXISTS idx_phones_district ON phones(district)")
         db.execute("CREATE INDEX IF NOT EXISTS idx_phones_source ON phones(source)")
+        db.execute("CREATE INDEX IF NOT EXISTS idx_phones_source_url ON phones(source_url)")
         db.execute("CREATE INDEX IF NOT EXISTS idx_phones_published ON phones(published_at DESC)")
         db.execute("CREATE INDEX IF NOT EXISTS idx_phones_exported ON phones(exported_at)")
+
+
+def _clip(val: Optional[str], max_len: int) -> str:
+    s = (val or "").strip()
+    return s[:max_len] if len(s) > max_len else s
 
 
 def is_duplicate_raw_post(noi_dung_tho: str, post_url: str = "") -> bool:
     clean = (noi_dung_tho or "").strip()
     if not clean:
         return True
+    url_clipped = _clip(post_url, 512)
     with get_db() as db:
-        if post_url:
-            r = db.execute("SELECT id FROM raw_posts WHERE post_url = ? LIMIT 1", (post_url,)).fetchone()
+        if url_clipped:
+            r = db.execute("SELECT id FROM raw_posts WHERE post_url = ? LIMIT 1", (url_clipped,)).fetchone()
             if r:
                 return True
+        if clean == "_url_check_":
+            return False
         r2 = db.execute("SELECT id FROM raw_posts WHERE noi_dung_tho = ? LIMIT 1", (clean,)).fetchone()
         return r2 is not None
+
+
+def get_known_urls(urls: List[str]) -> set:
+    """Kiểm tra hàng loạt URL đã tồn tại trong raw_posts hoặc phones.source_url."""
+    clean_urls = list(dict.fromkeys(_clip(u, 512) for u in (urls or []) if u and u.strip()))
+    if not clean_urls:
+        return set()
+    known = set()
+    try:
+        with get_db() as db:
+            for i in range(0, len(clean_urls), 200):
+                chunk = clean_urls[i : i + 200]
+                placeholders = ",".join("?" for _ in chunk)
+                for row in db.execute(
+                    f"SELECT post_url FROM raw_posts WHERE post_url IN ({placeholders})",
+                    chunk,
+                ).fetchall():
+                    if row["post_url"]:
+                        known.add(row["post_url"])
+                for row in db.execute(
+                    f"SELECT source_url FROM phones WHERE source_url IN ({placeholders})",
+                    chunk,
+                ).fetchall():
+                    if row["source_url"]:
+                        known.add(row["source_url"])
+    except Exception:
+        pass
+    return known
 
 
 def insert_raw_post(
@@ -278,7 +317,16 @@ def insert_raw_post(
             INSERT INTO raw_posts (nguon, source_ref, author, noi_dung_tho, post_url, thoi_gian_tao, phones_extracted, created_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
-            (nguon, source_ref, author, noi_dung_tho.strip(), post_url, thoi_gian_tao or ts, phones_extracted, ts),
+            (
+                _clip(nguon, 64),
+                _clip(source_ref, 255),
+                _clip(author, 255),
+                noi_dung_tho.strip(),
+                _clip(post_url, 512),
+                _clip(thoi_gian_tao or ts, 64),
+                phones_extracted,
+                ts,
+            ),
         )
         return int(cur.lastrowid)
 
@@ -294,15 +342,16 @@ def upsert_phones_batch(records: List[Dict], post_id: Optional[int] = None, publ
                 continue
             phone = rec["phone"]
             rec_pub = normalize_sort_ts(rec.get("published_at", "")) or fallback_pub
+            rec_url = _clip(rec.get("source_url", ""), 512)
             existing = db.execute(
                 "SELECT id, district, location, author, published_at FROM phones WHERE phone = ?",
                 (phone,),
             ).fetchone()
             if existing:
                 duplicates += 1
-                new_dist = rec.get("district") or existing["district"]
-                new_loc = rec.get("location") or existing["location"]
-                new_auth = rec.get("author") or existing["author"]
+                new_dist = _clip(rec.get("district") or existing["district"], 128)
+                new_loc = _clip(rec.get("location") or existing["location"], 255)
+                new_auth = _clip(rec.get("author") or existing["author"], 255)
                 ex_pub = existing["published_at"] or ""
                 is_newer = bool(rec_pub and (not ex_pub or rec_pub > ex_pub))
                 should_update = (
@@ -324,7 +373,7 @@ def upsert_phones_batch(records: List[Dict], post_id: Optional[int] = None, publ
                         (
                             new_dist, new_loc, new_auth,
                             rec_pub, rec_pub,
-                            rec.get("source_url", ""), rec.get("source_url", ""),
+                            rec_url, rec_url,
                             ts, existing["id"],
                         ),
                     )
@@ -336,19 +385,19 @@ def upsert_phones_batch(records: List[Dict], post_id: Optional[int] = None, publ
                 """,
                 (
                     phone,
-                    rec["prefix"],
-                    rec["carrier"],
-                    rec["type"],
-                    rec["district"],
-                    rec["location"],
-                    rec.get("source", "Manual"),
-                    rec.get("source_url", ""),
-                    rec.get("author", "Cá nhân (Đà Nẵng)"),
+                    _clip(rec["prefix"], 10),
+                    _clip(rec["carrier"], 64),
+                    _clip(rec["type"], 32),
+                    _clip(rec["district"], 128),
+                    _clip(rec["location"], 255),
+                    _clip(rec.get("source", "Manual"), 128),
+                    rec_url,
+                    _clip(rec.get("author", "Cá nhân (Đà Nẵng)"), 255),
                     post_id,
-                    rec.get("status", "Cá nhân"),
+                    _clip(rec.get("status", "Cá nhân"), 64),
                     rec_pub,
-                    rec.get("exported_at", ""),
-                    rec.get("created_at") or ts,
+                    _clip(rec.get("exported_at", ""), 64),
+                    _clip(rec.get("created_at") or ts, 64),
                     ts,
                 ),
             )

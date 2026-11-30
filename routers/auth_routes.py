@@ -47,11 +47,16 @@ def _is_local(request: Request) -> bool:
     return host in ("127.0.0.1", "::1", "localhost") and not fwd
 
 
+def _has_crawler_token(request: Request) -> bool:
+    token = request.headers.get("x-crawler-token", "")
+    return bool(token) and hmac.compare_digest(token, config.get_internal_crawler_token())
+
+
 async def auth_middleware(request: Request, call_next):
     path = request.url.path
     if path in PUBLIC_PATHS:
         return await call_next(request)
-    if path in LOCAL_ONLY_PATHS and _is_local(request):
+    if path in LOCAL_ONLY_PATHS and (_is_local(request) or _has_crawler_token(request)):
         return await call_next(request)
     if verify_token(request.cookies.get(COOKIE_NAME, "")):
         return await call_next(request)

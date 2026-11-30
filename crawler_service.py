@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import List
 
 import config
-from utils import _tien_trinh_dang_chay, invalidate_crawler_status_cache
+from utils import _is_worker_argv, _tien_trinh_dang_chay, invalidate_crawler_status_cache
 
 
 def get_crawler_desired_state() -> dict:
@@ -76,8 +76,22 @@ def is_scan_budget_exhausted(fallback_start_ts: float = 0.0) -> bool:
     return False
 
 
+def _supervisor_dang_chay(pid_file: str) -> bool:
+    if not os.path.exists(pid_file):
+        return False
+    try:
+        with open(pid_file, "r", encoding="utf-8") as f:
+            pid = int(f.read().strip())
+        if pid <= 0:
+            return False
+        os.kill(pid, 0)
+        return True
+    except (ValueError, ProcessLookupError, OSError):
+        return False
+
+
 def _start_crawler_process(script_name: str, pid_file: str, log_file: str, label: str) -> bool:
-    if _tien_trinh_dang_chay(script_name):
+    if _tien_trinh_dang_chay(script_name) or _supervisor_dang_chay(pid_file):
         return True
 
     supervisor = (
@@ -105,7 +119,10 @@ def _stop_crawler_process(platform_key: str, pid_file: str, script_patterns: Lis
         try:
             with open(pid_file, "r", encoding="utf-8") as f:
                 supervisor_pid = int(f.read().strip())
-            os.kill(supervisor_pid, 15)
+            try:
+                os.killpg(supervisor_pid, 15)
+            except (ProcessLookupError, PermissionError, OSError):
+                os.kill(supervisor_pid, 15)
         except (ValueError, ProcessLookupError, OSError):
             pass
         try:
@@ -114,21 +131,28 @@ def _stop_crawler_process(platform_key: str, pid_file: str, script_patterns: Lis
             pass
 
     for pattern in script_patterns:
-        try:
-            subprocess.run(["pkill", "-f", pattern], check=False)
-        except FileNotFoundError:
-            if os.path.isdir("/proc"):
-                my_pid = os.getpid()
-                for entry in os.listdir("/proc"):
-                    if not entry.isdigit() or int(entry) == my_pid:
+        if os.path.isdir("/proc"):
+            my_pid = os.getpid()
+            for entry in os.listdir("/proc"):
+                if not entry.isdigit() or int(entry) == my_pid:
+                    continue
+                try:
+                    with open(f"/proc/{entry}/cmdline", "rb") as f:
+                        raw = f.read()
+                    if not raw:
                         continue
-                    try:
-                        with open(f"/proc/{entry}/cmdline", "rb") as f:
-                            cmd = f.read().replace(b"\x00", b" ").decode("utf-8", errors="ignore")
-                        if pattern in cmd:
-                            os.kill(int(entry), 15)
-                    except Exception:
-                        continue
+                    argv = [part.decode("utf-8", errors="ignore") for part in raw.split(b"\x00") if part]
+                    joined = " ".join(argv)
+                    is_supervisor = ("while true; do" in joined and pattern in joined)
+                    if _is_worker_argv(argv, pattern) or is_supervisor:
+                        os.kill(int(entry), 15)
+                except Exception:
+                    continue
+        else:
+            try:
+                subprocess.run(["pkill", "-f", pattern], check=False)
+            except FileNotFoundError:
+                pass
     invalidate_crawler_status_cache()
 
 
@@ -184,13 +208,13 @@ def giam_sat_va_tu_phuc_hoi_crawler() -> None:
         _stop_crawler_process("web", config.WEB_SUPERVISOR_PID, ["crawl_web_http.py"])
         return
 
-    if bool(desired.get("facebook", False)) and not _tien_trinh_dang_chay("crawl_facebook_http.py"):
+    if bool(desired.get("facebook", False)) and not _tien_trinh_dang_chay("crawl_facebook_http.py") and not _supervisor_dang_chay(config.FACEBOOK_SUPERVISOR_PID):
         print(f"[{datetime.now().isoformat(timespec='seconds')}] 🔄 Watchdog: Bật lại Bot Facebook...", flush=True)
         _start_facebook_crawler()
-    if bool(desired.get("threads", False)) and not _tien_trinh_dang_chay("crawl_threads_http.py"):
+    if bool(desired.get("threads", False)) and not _tien_trinh_dang_chay("crawl_threads_http.py") and not _supervisor_dang_chay(config.THREADS_SUPERVISOR_PID):
         print(f"[{datetime.now().isoformat(timespec='seconds')}] 🔄 Watchdog: Bật lại Bot Threads...", flush=True)
         _start_threads_crawler()
-    if bool(desired.get("web", False)) and not _tien_trinh_dang_chay("crawl_web_http.py"):
+    if bool(desired.get("web", False)) and not _tien_trinh_dang_chay("crawl_web_http.py") and not _supervisor_dang_chay(config.WEB_SUPERVISOR_PID):
         print(f"[{datetime.now().isoformat(timespec='seconds')}] 🔄 Watchdog: Bật lại Bot Web/OSM...", flush=True)
         _start_web_crawler()
 

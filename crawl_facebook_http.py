@@ -7,7 +7,6 @@ import urllib.parse
 from datetime import datetime
 from typing import Dict, List, Tuple
 
-import primp
 import requests
 from bs4 import BeautifulSoup
 
@@ -19,7 +18,7 @@ except ImportError:
 
 import config
 from crawler_service import is_scan_budget_exhausted
-from utils import extract_danang_phones_from_text
+from utils import create_http_client, extract_danang_phones_from_text
 
 try:
     sys.stdout.reconfigure(line_buffering=True)
@@ -181,7 +180,7 @@ def extract_public_group_posts(html_str: str, base_group_url: str) -> Tuple[List
 
 class FacebookPublicPhoneCrawler:
     def __init__(self):
-        self.client = primp.Client(impersonate="chrome_131", verify=False, timeout=15, cookie_store=False)
+        self.client = create_http_client(timeout=15, cookie_store=False)
 
     def gui_bai_viet_ve_backend(
         self,
@@ -201,9 +200,15 @@ class FacebookPublicPhoneCrawler:
             "only_danang": True,
         }
         try:
-            r = requests.post(BACKEND_API_URL, json=payload, timeout=15)
+            r = requests.post(
+                BACKEND_API_URL,
+                json=payload,
+                headers={"X-Crawler-Token": config.get_internal_crawler_token()},
+                timeout=15,
+            )
             if r.status_code == 200:
                 return r.json()
+            print(f"⚠️ Backend trả HTTP {r.status_code} ({BACKEND_API_URL}): {r.text[:160]}")
             return {"status": "err", "added_phones": 0}
         except Exception as e:
             print(f"⚠️ Lỗi gửi dữ liệu về Backend ({BACKEND_API_URL}): {e}")

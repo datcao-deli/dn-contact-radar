@@ -677,10 +677,30 @@ def invalidate_crawler_status_cache() -> None:
     _crawlers_status_time = 0.0
 
 
+def _is_worker_argv(argv: List[str], needle: str) -> bool:
+    if not argv or len(argv) < 2:
+        return False
+    exe = os.path.basename((argv[0] or "").strip()).lower()
+    if not exe.startswith("python"):
+        return False
+    target = needle.lower()
+    for arg in argv[1:]:
+        clean = (arg or "").strip().lower()
+        if not clean or " " in clean or "\n" in clean:
+            continue
+        if clean == target or os.path.basename(clean) == target:
+            return True
+    return False
+
+
+def _is_worker_cmdline(cmd: str, needle: str) -> bool:
+    parts = (cmd or "").strip().split()
+    return _is_worker_argv(parts, needle)
+
+
 def _scan_proc_cmdline(pattern: str) -> bool:
     if not os.path.isdir("/proc"):
         return False
-    needle = pattern.lower()
     my_pid = os.getpid()
     try:
         for entry in os.listdir("/proc"):
@@ -688,8 +708,11 @@ def _scan_proc_cmdline(pattern: str) -> bool:
                 continue
             try:
                 with open(f"/proc/{entry}/cmdline", "rb") as f:
-                    cmd = f.read().replace(b"\x00", b" ").decode("utf-8", errors="ignore").lower()
-                if needle in cmd:
+                    raw = f.read()
+                if not raw:
+                    continue
+                argv = [part.decode("utf-8", errors="ignore") for part in raw.split(b"\x00") if part]
+                if _is_worker_argv(argv, pattern):
                     return True
             except Exception:
                 continue
@@ -699,9 +722,16 @@ def _scan_proc_cmdline(pattern: str) -> bool:
 
 
 def _tien_trinh_dang_chay(ten_file: str) -> bool:
+    if os.path.isdir("/proc"):
+        return _scan_proc_cmdline(ten_file)
     try:
-        r = subprocess.run(["pgrep", "-f", ten_file], capture_output=True, text=True, timeout=1.0)
-        return bool(r.stdout.strip())
+        r = subprocess.run(["pgrep", "-af", ten_file], capture_output=True, text=True, timeout=1.0)
+        for line in (r.stdout or "").splitlines():
+            parts = line.strip().split(None, 1)
+            cmd = parts[1] if len(parts) > 1 else line
+            if _is_worker_cmdline(cmd, ten_file):
+                return True
+        return False
     except FileNotFoundError:
         return _scan_proc_cmdline(ten_file)
     except Exception:
@@ -721,6 +751,45 @@ def get_all_crawlers_status() -> dict:
     _crawlers_status_cache = res
     _crawlers_status_time = now
     return res
+
+
+def create_http_client(timeout: int = 15, cookie_store: bool = False):
+    """Tạo HTTP client tương thích cả primp 2.x, 1.x lẫn 0.15.x và tự fallback sang requests.Session."""
+    try:
+        import primp
+        impersonates = (
+            "chrome",
+            "chrome_145",
+            "chrome_144",
+            "chrome_143",
+            "chrome_142",
+            "chrome_140",
+            "chrome_133",
+            "chrome_131",
+            "chrome_130",
+            "random",
+            None,
+        )
+        for imp in impersonates:
+            kw_options = (
+                {"verify": False, "timeout": timeout, "cookie_store": cookie_store},
+                {"verify": False, "timeout": timeout},
+                {"timeout": timeout},
+            )
+            for kw in kw_options:
+                try:
+                    if imp is not None:
+                        return primp.Client(impersonate=imp, **kw)
+                    return primp.Client(**kw)
+                except Exception:
+                    continue
+    except Exception:
+        pass
+    import requests
+    session = requests.Session()
+    session.verify = False
+    session.headers.update({"User-Agent": USER_AGENT})
+    return session
 
 
 def _xml_esc(val: str) -> str:

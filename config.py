@@ -27,6 +27,7 @@ PORT = int(os.getenv("PORT", "8765"))
 HOST = os.getenv("HOST", "0.0.0.0")
 
 import hashlib as _hashlib
+import hmac as _hmac
 ADMIN_USER = os.getenv("ADMIN_USER", "admin")
 ADMIN_PASSWORD_SHA256 = (
     _hashlib.sha256(os.environ["ADMIN_PASSWORD"].encode("utf-8")).hexdigest()
@@ -35,6 +36,10 @@ ADMIN_PASSWORD_SHA256 = (
 )
 SESSION_SECRET = os.getenv("SESSION_SECRET", "dnr::" + ADMIN_PASSWORD_SHA256)
 SESSION_TTL_SECONDS = 30 * 24 * 3600
+
+
+def get_internal_crawler_token() -> str:
+    return _hmac.new(SESSION_SECRET.encode("utf-8"), b"internal_crawler", _hashlib.sha256).hexdigest()
 
 MYSQL_HOST = os.getenv("MYSQL_HOST", "").strip()
 _is_remote_mysql = bool(MYSQL_HOST and MYSQL_HOST not in ("127.0.0.1", "localhost"))
@@ -137,11 +142,11 @@ DEFAULT_WEB_URLS = [
     "https://phongtro123.com/tim-nguoi-o-ghep-da-nang",
     "https://phongtro123.com/tim-nguoi-o-ghep-da-nang?page=2",
     "https://phongtro123.com/tim-nguoi-o-ghep-da-nang?page=3",
-    "https://tromoi.com/phong-tro/da-nang",
-    "https://tromoi.com/phong-tro/da-nang?page=2",
-    "https://tromoi.com/phong-tro/da-nang?page=3",
-    "https://tromoi.com/phong-tro/da-nang?page=4",
-    "https://tromoi.com/phong-tro/da-nang?page=5",
+    "https://tromoi.com/phong-tro-tai-da-nang",
+    "https://tromoi.com/phong-tro-tai-da-nang?page=2",
+    "https://tromoi.com/phong-tro-tai-da-nang?page=3",
+    "https://tromoi.com/phong-tro-tai-da-nang?page=4",
+    "https://tromoi.com/phong-tro-tai-da-nang?page=5",
     "https://thuephongtro.com/cho-thue-phong-tro-da-nang",
     "https://thuephongtro.com/cho-thue-phong-tro-da-nang?page=2",
     "https://thuephongtro.com/cho-thue-phong-tro-da-nang?page=3",
