@@ -416,9 +416,15 @@ def list_all_phones() -> List[Dict]:
             """
         ).fetchall()
         items = [dict(r) for r in rows]
-        total = len(items)
-        for i, item in enumerate(items):
-            item["seq_id"] = total - i
+        unexported_rem = sum(1 for item in items if not item.get("exported_at"))
+        exported_rem = len(items) - unexported_rem
+        for item in items:
+            if item.get("exported_at"):
+                item["seq_id"] = exported_rem
+                exported_rem -= 1
+            else:
+                item["seq_id"] = unexported_rem
+                unexported_rem -= 1
         return items
 
 

@@ -971,7 +971,7 @@ function renderTable() {
 
   tbody.innerHTML = filteredRecords.map((r, idx) => {
     const checked = selectedPhones.has(r.phone) ? "checked" : "";
-    const displayId = r.seq_id || (filteredRecords.length - idx);
+    const displayId = idSortDesc ? (filteredRecords.length - idx) : (idx + 1);
     const name = r.author && r.author.trim() ? r.author.trim() : "Cá nhân (Đà Nẵng)";
     const postTime = formatPostTime(r.published_at);
     const timeHtml = postTime ? `<span class="time-tag" title="Thời gian bài đăng">${postTime}</span>` : "";
