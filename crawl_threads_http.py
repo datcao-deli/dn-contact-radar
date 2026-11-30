@@ -113,11 +113,11 @@ class ThreadsPublicPhoneCrawler:
             return {"added_phones": 0}
 
     def _build_extended_queries(self, base_queries: List[str]) -> List[str]:
-        industries = [
-            "bất động sản", "nhà đất", "xe ghép", "thuê xe", "thẩm mỹ", "nail",
-            "nối mi", "spa", "phun xăm", "salon tóc", "nội thất", "điện lạnh",
-            "khách sạn", "homestay", "nhà hàng", "cafe", "hoa tươi", "cưới hỏi",
-            "chuyển nhà", "tuyển dụng", "thanh lý", "bán xe",
+        demand_phrases = [
+            "cần tìm xe ghép", "tìm xe ghép", "cần 1 ghế", "cần làm nail",
+            "xin review nail", "xin review spa", "xin review thẩm mỹ", "tìm chỗ làm đẹp",
+            "chính chủ bán nhà", "chính chủ bán đất", "cần mua nhà", "cần mua đất",
+            "pass phòng", "pass lại", "thanh lý", "bán xe chính chủ", "ở ghép",
         ]
         prefixes = [
             "0905", "0935", "090", "091", "093", "096", "097", "098",
@@ -125,8 +125,8 @@ class ThreadsPublicPhoneCrawler:
         ]
         out = list(base_queries)
         seen = set(out)
-        for ind in industries:
-            q = f"đà nẵng {ind}"
+        for phrase in demand_phrases:
+            q = f"đà nẵng {phrase}"
             if q not in seen:
                 seen.add(q)
                 out.append(q)
@@ -140,7 +140,7 @@ class ThreadsPublicPhoneCrawler:
 
     def chay(self):
         print("=" * 65)
-        print("🚀 KHỞI ĐỘNG BOT THREADS ĐA NGÀNH ĐÀ NẴNG (TRỪ NHA KHOA)")
+        print("🚀 KHỞI ĐỘNG BOT THREADS CÁ NHÂN & NHU CẦU ĐÀ NẴNG (TRỪ NHA KHOA / DOANH NGHIỆP)")
         print(f"📡 Backend Endpoint: {BACKEND_API_URL}")
         print("=" * 65)
 

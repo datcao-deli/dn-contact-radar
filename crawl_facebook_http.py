@@ -307,11 +307,12 @@ class FacebookPublicPhoneCrawler:
             return "", ""
 
     def _build_extended_fb_dorks(self, base_dorks: List[str]) -> List[str]:
-        industries = [
-            "bất động sản", "nhà đất", "xe ghép", "thuê xe", "thẩm mỹ", "nail",
-            "nối mi", "phun xăm", "spa", "salon tóc", "nội thất", "điện lạnh",
-            "xây dựng", "chuyển nhà", "khách sạn", "homestay", "nhà hàng", "cafe",
-            "hoa tươi", "cưới hỏi", "tuyển dụng", "thanh lý", "bán xe",
+        demand_phrases = [
+            "cần tìm xe ghép", "tìm xe ghép", "cần xe tiện chuyến", "cần 1 ghế", "cần 2 ghế", "ai có xe",
+            "cần làm nail", "xin review nail", "tìm chỗ làm nail",
+            "xin review spa", "cần tìm spa", "xin review thẩm mỹ", "tìm chỗ nối mi", "tìm chỗ gội đầu",
+            "chính chủ bán nhà", "chính chủ bán đất", "cần mua nhà", "cần mua đất", "cho thuê chính chủ",
+            "thanh lý", "pass lại", "bán xe chính chủ", "tìm phòng trọ", "ở ghép",
         ]
         prefixes = [
             "0905", "0935", "090", "091", "093", "096", "097", "098",
@@ -319,15 +320,12 @@ class FacebookPublicPhoneCrawler:
         ]
         out = list(base_dorks)
         seen = set(out)
-        for ind in industries:
+        for phrase in demand_phrases:
             for p in random.sample(prefixes, min(2, len(prefixes))):
-                for d in (
-                    f'site:facebook.com/groups "Đà Nẵng" "{ind}" "{p}" -nha-khoa',
-                    f'site:facebook.com "Đà Nẵng" "{ind}" "{p}" -nha-khoa',
-                ):
-                    if d not in seen:
-                        seen.add(d)
-                        out.append(d)
+                d = f'site:facebook.com/groups "Đà Nẵng" "{phrase}" "{p}" -nha-khoa'
+                if d not in seen:
+                    seen.add(d)
+                    out.append(d)
         random.shuffle(out)
         return out
 
@@ -347,7 +345,7 @@ class FacebookPublicPhoneCrawler:
         for dork in self._build_extended_fb_dorks(dorks):
             if is_scan_budget_exhausted(session_start):
                 break
-            print(f"\n🔍 [SEARCH FB ĐA NGÀNH] {dork}")
+            print(f"\n🔍 [SEARCH FB NHU CẦU CÁ NHÂN] {dork}")
             try:
                 with DDGS(timeout=10, verify=False) as ddgs:
                     for backend in ("google", "yandex", "bing"):

@@ -43,6 +43,9 @@ scheduler = BackgroundScheduler()
 
 
 def _deferred_boot_tasks():
+    removed = database.cleanup_unexported_directory_noise()
+    if removed:
+        print(f"🧹 Đã dọn {removed} SĐT doanh nghiệp/nhà xe chưa xuất từ nguồn danh bạ cũ.", flush=True)
     giam_sat_va_tu_phuc_hoi_crawler()
 
 

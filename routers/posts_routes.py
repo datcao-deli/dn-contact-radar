@@ -2,7 +2,7 @@ from fastapi import APIRouter, HTTPException, Response
 
 import database
 from models import CrawlerPostIn, ExportXlsxIn, ImportLinesIn, MarkExportedIn, ScrapeOsmIn, ScrapeUrlIn
-from utils import build_xlsx_bytes, extract_danang_phones_from_text, is_dental_contact, scrape_osm_danang, scrape_urls
+from utils import build_xlsx_bytes, extract_danang_phones_from_text, is_company_contact, scrape_osm_danang, scrape_urls
 
 router = APIRouter(tags=["Phones & Scraper"])
 
@@ -13,8 +13,8 @@ def receive_crawler_post(data: CrawlerPostIn):
     if len(noi_dung) < 8:
         raise HTTPException(status_code=400, detail="Nội dung quá ngắn")
 
-    if is_dental_contact(f"{data.source_ref}\n{noi_dung}", noi_dung, data.author, data.post_url):
-        return {"message": "Bỏ qua ngành Nha khoa theo cấu hình", "trung": False, "added_phones": 0}
+    if is_company_contact(f"{data.source_ref}\n{noi_dung}", noi_dung, data.author, data.post_url):
+        return {"message": "Bỏ qua bài doanh nghiệp/quảng cáo/Nha khoa", "trung": False, "added_phones": 0}
 
     src_map = {
         "facebook": "Facebook Group",

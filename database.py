@@ -495,3 +495,24 @@ def delete_single_phone(phone: str) -> int:
     with get_db() as db:
         cur = db.execute("DELETE FROM phones WHERE phone = ?", (phone,))
         return int(cur.rowcount)
+
+
+def cleanup_unexported_directory_noise() -> int:
+    """Xóa các số chưa xuất đến từ danh bạ doanh nghiệp/nhà xe đã gỡ bỏ."""
+    try:
+        with get_db() as db:
+            cur = db.execute(
+                """
+                DELETE FROM phones
+                WHERE COALESCE(exported_at, '') = ''
+                  AND (
+                    source_url LIKE '%top10danang.com%'
+                    OR source_url LIKE '%toplistdanang.com%'
+                    OR source_url LIKE '%topdanangaz.com%'
+                    OR source_url LIKE '%vieclamdanang.vn%'
+                  )
+                """
+            )
+            return int(cur.rowcount)
+    except Exception:
+        return 0

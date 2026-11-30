@@ -25,6 +25,7 @@ from utils import (
     create_http_client,
     detect_district,
     extract_danang_phones_from_text,
+    is_company_contact,
     is_dental_contact,
     scrape_osm_danang,
 )
@@ -157,10 +158,16 @@ def parse_phongtro123_detail(html_str: str, detail_url: str) -> Tuple[str, str, 
                 phones.append(raw_p)
             if not name and parent_txt:
                 txt_parts = [p.strip() for p in parent_txt.split("|")]
-                if txt_parts:
-                    cand = txt_parts[0]
-                    if cand and not re.search(r"^(?:0|\+?84|\d)", cand) and len(cand) <= 45:
+                for cand in txt_parts[:3]:
+                    c_low = cand.lower()
+                    if (
+                        cand
+                        and not re.search(r"^(?:0|\+?84|\d)", cand)
+                        and len(cand) <= 45
+                        and not any(bad in c_low for bad in ("tham gia", "tin đăng", "đang hoạt động", "nhắn zalo", "xem số"))
+                    ):
                         name = cand
+                        break
 
     # 3. Lấy tên tác giả trên khung 'Tham gia từ' kể cả khi tin thường ẩn nút tel:
     if not name:
@@ -168,11 +175,18 @@ def parse_phongtro123_detail(html_str: str, detail_url: str) -> Tuple[str, str, 
             box = t_node.find_parent("div")
             if box and box.parent:
                 txt_parts = [p.strip() for p in box.parent.get_text(" | ", strip=True).split("|")]
-                if txt_parts:
-                    cand = txt_parts[0]
-                    if cand and not re.search(r"^(?:0|\+?84|\d)", cand) and len(cand) <= 45 and "tin đăng" not in cand.lower():
+                for cand in txt_parts[:3]:
+                    c_low = cand.lower()
+                    if (
+                        cand
+                        and not re.search(r"^(?:0|\+?84|\d)", cand)
+                        and len(cand) <= 45
+                        and not any(bad in c_low for bad in ("tham gia", "tin đăng", "đang hoạt động", "nhắn zalo", "xem số"))
+                    ):
                         name = cand
                         break
+                if name:
+                    break
 
     for t_el in soup.find_all("time"):
         cand = (
@@ -1029,12 +1043,12 @@ class WebAndOSMPhoneCrawler:
         return 0
 
     def _build_extended_web_dorks(self, base_dorks: List[str]) -> List[str]:
-        industries = [
-            "bất động sản", "nhà đất", "xe ghép", "thuê xe", "thẩm mỹ", "nail",
-            "nối mi", "phun xăm", "spa", "salon tóc", "nội thất", "điện lạnh",
-            "chuyển nhà", "xây dựng", "khách sạn", "homestay", "nhà hàng", "cafe",
-            "hoa tươi", "cưới hỏi", "chụp ảnh", "thú cưng", "sửa xe", "rèm cửa",
-            "nhôm kính", "chống thấm", "camera", "in ấn", "tuyển dụng", "thanh lý",
+        demand_phrases = [
+            "cần tìm xe ghép", "tìm xe ghép", "cần xe tiện chuyến", "cần 1 ghế", "cần 2 ghế",
+            "cần làm nail", "xin review nail", "tìm chỗ làm nail",
+            "xin review spa", "cần tìm spa", "xin review thẩm mỹ", "tìm chỗ nối mi", "tìm chỗ gội đầu",
+            "chính chủ bán nhà", "chính chủ bán đất", "cần mua nhà", "cần mua đất", "cho thuê chính chủ",
+            "thanh lý", "pass lại", "bán xe chính chủ", "tìm phòng trọ", "ở ghép",
         ]
         prefixes = [
             "0905", "0935", "090", "091", "093", "096", "097", "098",
@@ -1042,9 +1056,9 @@ class WebAndOSMPhoneCrawler:
         ]
         out = list(base_dorks)
         seen = set(out)
-        for ind in industries:
-            for p in random.sample(prefixes, min(3, len(prefixes))):
-                q = f'"Đà Nẵng" "{ind}" "{p}" -nha-khoa'
+        for phrase in demand_phrases:
+            for p in random.sample(prefixes, min(2, len(prefixes))):
+                q = f'"Đà Nẵng" "{phrase}" "{p}" -nha-khoa'
                 if q not in seen:
                     seen.add(q)
                     out.append(q)
@@ -1059,7 +1073,7 @@ class WebAndOSMPhoneCrawler:
         for dork in self._build_extended_web_dorks(dorks)[:max_dorks_per_pass]:
             if is_scan_budget_exhausted(session_start):
                 break
-            print(f"\n🔍 [TÌM ĐA NGÀNH ĐN] {dork}")
+            print(f"\n🔍 [TÌM NHU CẦU CÁ NHÂN ĐN] {dork}")
             try:
                 with DDGS(timeout=10, verify=False) as ddgs:
                     for backend in ("google", "yandex", "bing"):
@@ -1073,7 +1087,7 @@ class WebAndOSMPhoneCrawler:
                             if is_scan_budget_exhausted(session_start):
                                 break
                             href = (r.get("href") or "").strip()
-                            if not href or href in seen_urls or is_dental_contact(r.get("title", ""), r.get("body", ""), "", href):
+                            if not href or href in seen_urls or is_company_contact(r.get("title", ""), r.get("body", ""), "", href):
                                 continue
                             seen_urls.add(href)
                             if re.search(r"bds123\.vn/.*-pr\d+\.html", href):
@@ -1085,12 +1099,6 @@ class WebAndOSMPhoneCrawler:
                             if re.search(r"alonhadat\.com\.vn/.*-\d+\.html", href):
                                 try:
                                     added_total += self._process_alonhadat_detail_url(href, "[DDGS]")
-                                except Exception:
-                                    pass
-                                continue
-                            if re.search(r"vieclamdanang\.vn/viec-lam/.*-\d+\.html", href):
-                                try:
-                                    added_total += self._process_vieclamdanang_detail_url(href, "[DDGS]")
                                 except Exception:
                                     pass
                                 continue
@@ -1115,7 +1123,7 @@ class WebAndOSMPhoneCrawler:
                             combined = f"{r.get('title', '')}\n{r.get('body', '')}"
                             phones = extract_danang_phones_from_text(
                                 text=combined,
-                                source_label="Web Đa ngành",
+                                source_label="Web Cá nhân",
                                 source_url=href,
                                 context_hint=r.get("title", ""),
                                 only_danang=True,
@@ -1143,7 +1151,7 @@ class WebAndOSMPhoneCrawler:
 
     def chay(self):
         print("=" * 65)
-        print("🚀 KHỞI ĐỘNG BOT ĐA NGÀNH ĐÀ NẴNG (TRỪ NHA KHOA)")
+        print("🚀 KHỞI ĐỘNG BOT SĐT CÁ NHÂN & NHU CẦU ĐÀ NẴNG (TRỪ NHA KHOA / DOANH NGHIỆP)")
         print(f"📡 Backend Endpoint: {BACKEND_API_URL}")
         print("=" * 65)
 
@@ -1156,30 +1164,24 @@ class WebAndOSMPhoneCrawler:
             web_dorks = sources.get("web_dorks") or config.DEFAULT_WEB_DORKS
 
             tong_moi = 0
-            # 1. Danh bạ đa ngành Đà Nẵng (thẩm mỹ, nail, spa, xe ghép, nhà hàng, khách sạn, nội thất...)
-            tong_moi += self.quet_danang_wp_directories(session_start=session_start, pages_per_site=2)
-            # 2. Bất động sản Đà Nẵng (BDS123, Guland, Alonhadat)
+            # 1. Bất động sản cá nhân / chính chủ Đà Nẵng (Alonhadat, Guland, BDS123)
+            tong_moi += self.quet_alonhadat_list(web_urls, session_start=session_start)
             if not is_scan_budget_exhausted(session_start):
                 tong_moi += self.quet_guland_list(web_urls, session_start=session_start)
             if not is_scan_budget_exhausted(session_start):
                 tong_moi += self.quet_bds123_list(web_urls, session_start=session_start)
-            if not is_scan_budget_exhausted(session_start):
-                tong_moi += self.quet_alonhadat_list(web_urls, session_start=session_start)
-            # 3. Việc làm & doanh nghiệp đa ngành Đà Nẵng
-            if not is_scan_budget_exhausted(session_start):
-                tong_moi += self.quet_vieclamdanang_list(web_urls, session_start=session_start)
-            # 4. Phòng trọ & nhà thuê Đà Nẵng
+            # 2. Phòng trọ & nhà thuê chính chủ Đà Nẵng
             if not is_scan_budget_exhausted(session_start):
                 tong_moi += self.quet_tromoi_list(web_urls, session_start=session_start)
             if not is_scan_budget_exhausted(session_start):
                 tong_moi += self.quet_thuephongtro_list(web_urls, session_start=session_start)
             if not is_scan_budget_exhausted(session_start):
                 tong_moi += self.quet_phongtro123_list(web_urls, session_start=session_start)
-            # 5. Tìm kiếm đa ngành trên công cụ tìm kiếm (xoay vòng)
+            # 3. Tìm kiếm bài nhu cầu cá nhân (xe ghép, spa/nail nhu cầu, thanh lý, chính chủ...)
             if sources.get("enable_ddgs_search", True) and not is_scan_budget_exhausted(session_start):
                 tong_moi += self.quet_web_dorks(web_dorks, session_start=session_start, max_dorks_per_pass=20)
 
-            print(f"\n🔄 Xong vòng Web đa ngành #{pass_idx} (+{tong_moi} SĐT mới). Kiểm tra thời gian quét còn lại...")
+            print(f"\n🔄 Xong vòng Web cá nhân #{pass_idx} (+{tong_moi} SĐT mới). Kiểm tra thời gian quét còn lại...")
             if is_scan_budget_exhausted(session_start):
                 break
             time.sleep(8)

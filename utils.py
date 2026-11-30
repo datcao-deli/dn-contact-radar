@@ -122,13 +122,71 @@ DENTAL_URL_RE = re.compile(
 )
 
 LANDMARK_RE = re.compile(
-    r"\b(?:gần|cách|đối\s*diện|sau\s*lưng|cạnh|bên\s*cạnh|kế\s*bên|khu\s*vực|ngay\s*cạnh)\s+[^,.;\n]{0,35}",
+    r"\b(?:gần|cách|đối\s*diện|sau\s*lưng|cạnh|bên\s*cạnh|kế\s*bên|khu\s*vực|ngay\s*cạnh)\s+[^.;\n]{0,60}",
     flags=re.IGNORECASE,
 )
 
-EXCLUDED_NATIONWIDE_DOMAINS = (
-    "booking.com", "agoda.com", "traveloka.com",
+EXCLUDED_COMMERCIAL_DOMAINS = (
+    "top10danang.com", "toplistdanang.com", "topdanangaz.com", "danangaz.com",
+    "danangbest.com", "inhat.vn", "toplist.vn", "vieclamdanang.vn",
+    "mytour.vn", "booking.com", "agoda.com", "traveloka.com",
+    "hagiakhanh.com.vn", "xedihoian.com", "hoianit.com", "danang43.vn", "tpro.com.vn",
     "vietnamworks.com", "topcv.vn", "thegioididong.com", "fptshop.com.vn", "dienmayxanh.com",
+)
+
+HARD_CORP_RE = re.compile(
+    r"(?:\bcông\s*ty\b|\bcong\s*ty\b|\bcty\b|\btnhh\b|\bcổ\s*phần\b|\bdoanh\s*nghiệp\b|"
+    r"\btập\s*đoàn\b|\bmã\s*số\s*thuế\b|\bgpkd\b|\bco\.?,?\s*ltd\b|\bjsc\b|\bcorp\b|\bholdings\b|"
+    r"\bnhà\s*xe\b|\bhãng\s*xe\b|\blimousine\b|\bexpress\b|\blogistics\b|\btaxi\b|"
+    r"\bcơ\s*khí\b|\bmái\s*hiên\b|\bxưởng\s*sản\s*xuất\b|\bnhà\s*phân\s*phối\b|"
+    r"\btổng\s*đài\b|\bcskh\b|\bhotline\b|\bphòng\s*nhân\s*sự\b|\bphòng\s*kinh\s*doanh\b|"
+    r"\btuyển\s*dụng\b|\bchi\s*nhánh\b|\bbảng\s*giá\b|\bsàn\s*bđs\b|\bsàn\s*giao\s*dịch\b|"
+    r"\bhọc\s*viện\b|\bacademy\b|\bclinic\b|"
+    r"\btop\s*\d+\s*(?:địa\s*chỉ|quán|tiệm|shop|công\s*ty|nhà\s*xe|spa|nail|thẩm\s*mỹ|cửa\s*hàng))",
+    flags=re.IGNORECASE,
+)
+
+VENUE_ENTITY_RE = re.compile(
+    r"(?:\bshowroom\b|\bđại\s*lý\b|\bsiêu\s*thị\b|\btrung\s*tâm\b|\bphòng\s*khám\b|\bbệnh\s*viện\b|"
+    r"\bkhách\s*sạn\b|\bhotel\b|\bresort\b|\bnhà\s*hàng\b|\bcửa\s*hàng\b|\bshop\b|\bstore\b|\bmart\b)",
+    flags=re.IGNORECASE,
+)
+
+SHOP_AUTHOR_RE = re.compile(
+    r"(?:\bexpress\b|\blimousine\b|\bnhà\s*xe\b|\bcơ\s*khí\b|\bmái\s*hiên\b|\bhouse\b|\bdress\b|"
+    r"\bshop\b|\bstore\b|\bmart\b|\bboutique\b|\bbeauty\b|\bspa\b|\bnail\b|\bnails\b|\bsalon\b|"
+    r"\bstudio\b|\bclinic\b|\bacademy\b|\bthẩm\s*mỹ\b|\bnha\s*khoa\b|\bcông\s*ty\b|\bcty\b|"
+    r"\btnhh\b|\bviệt\s*nam\b|\bvietnam\b|\bgroup\b|\bcenter\b|\btrung\s*tâm\b|\bcửa\s*hàng\b|"
+    r"\btiệm\s|\bquán\s|\bbếp\s|\bcoffee\b|\bcafe\b|\bhotel\b|\bresort\b|\bcộng\s*đồng\b|"
+    r"\bsàn\s|\btập\s*đoàn\b|\bdoanh\s*nghiệp\b|\bdịch\s*vụ\b|\bxưởng\s|\bphòng\s*khám\b|"
+    r"\bthông\s*tin\s*liên\s*hệ\b|\btham\s*gia\s*từ\b)",
+    flags=re.IGNORECASE,
+)
+
+SERVICE_TOPIC_RE = re.compile(
+    r"(?:\bspa\b|\bnail\b|\bnails\b|\bthẩm\s*mỹ\b|\bnối\s*mi\b|\bphun\s*xăm\b|\bgội\s*đầu\b|"
+    r"\bsalon\b|\blàm\s*đẹp\b|\bchăm\s*sóc\s*da\b|\bxe\s*ghép\b|\bxe\s*tiện\s*chuyến\b|\bbao\s*xe\b)",
+    flags=re.IGNORECASE,
+)
+
+VENDOR_AD_RE = re.compile(
+    r"(?:\bnhận\s*đón\b|\bđón\s*tận\s*nơi\b|\bchạy\s*tuyến\b|\bkhởi\s*hành\b|\bgiá\s*vé\b|"
+    r"\bđặt\s*lịch\b|\bưu\s*đãi\b|\bkhuyến\s*mãi\b|\bkhai\s*trương\b|\bgiảm\s*\d+%|"
+    r"\btư\s*vấn\s*miễn\s*phí\b|\bnhận\s*làm\b|\bnhận\s*học\s*viên\b|\bđào\s*tạo\b|"
+    r"\bchuyên\s*(?:làm|phun|nối|điều\s*trị|cung\s*cấp|thi\s*công)\b|\bcombo\s*\d|"
+    r"\bcơ\s*sở\s*\d|\bđịa\s*chỉ\s*cơ\s*sở\b|\bnhà\s*xe\b|\bhãng\s*xe\b|\bxuất\s*bến\b|"
+    r"\btiệm\s*nail\b|\bviện\s*thẩm\s*mỹ\b|\bthẩm\s*mỹ\s*viện\b|\bbooking\b|\bđặt\s*chỗ\s*ngay\b)",
+    flags=re.IGNORECASE,
+)
+
+PERSONAL_DEMAND_RE = re.compile(
+    r"(?:\bcần\s*tìm\b|\btìm\s*(?:chỗ|tiệm|quán|nơi|xe|ghế|người|thợ|mẫu|spa|nail)\b|"
+    r"\bcần\s*(?:xe|đi|làm|mua|thuê|\d+\s*ghế|ghế|gấp)\b|\bmuốn\s*(?:tìm|làm|đi|mua|thuê)\b|"
+    r"\bxin\s*review\b|\bhỏi\s*(?:chỗ|địa\s*chỉ|tiệm)\b|\bcó\s*ai\s*(?:biết|đi|nhận)\b|"
+    r"\bai\s*(?:có\s*xe|đi\s*chung|biết\s*chỗ)\b|\bđặt\s*\d*\s*ghế\b|"
+    r"\bmình\s*(?:cần|muốn|tìm)\b|\bem\s*(?:cần|muốn|tìm)\b|\btôi\s*(?:cần|muốn|tìm)\b|"
+    r"\bpass\s*(?:lại|nhanh|gấp)\b|\bthanh\s*lý\b)",
+    flags=re.IGNORECASE,
 )
 
 
@@ -156,11 +214,42 @@ def is_dental_contact(text: str, snippet: str = "", author: str = "", source_url
 
 
 def is_company_contact(text: str, snippet: str, author: str = "", source_url: str = "") -> bool:
-    """Mở rộng đa ngành tại Đà Nẵng: chỉ chặn chuỗi sàn lớn không phù hợp và toàn bộ ngành Nha khoa."""
-    url_low = (source_url or "").lower()
-    if any(dom in url_low for dom in EXCLUDED_NATIONWIDE_DOMAINS):
+    """Chỉ giữ SĐT cá nhân & bài nhu cầu; chặn hoàn toàn Nha khoa, tập đoàn/doanh nghiệp, nhà xe và chủ spa/nail quảng cáo."""
+    if is_dental_contact(text, snippet, author, source_url):
         return True
-    return is_dental_contact(text, snippet, author, source_url)
+
+    url_low = (source_url or "").lower()
+    if any(dom in url_low for dom in EXCLUDED_COMMERCIAL_DOMAINS):
+        return True
+
+    norm_text = clean_unicode_text(text or "")
+    norm_snip = clean_unicode_text(snippet or "")
+    norm_auth = clean_unicode_text(author or "")
+
+    # 1. Chặn tên tác giả là doanh nghiệp / nhà xe / shop / spa / nail / công ty
+    if norm_auth and (HARD_CORP_RE.search(norm_auth) or SHOP_AUTHOR_RE.search(norm_auth)):
+        return True
+
+    text_no_landmark = LANDMARK_RE.sub(" ", norm_text)
+    snip_no_landmark = LANDMARK_RE.sub(" ", norm_snip)
+    first_lines = "\n".join(text_no_landmark.splitlines()[:2])
+
+    # 2. Chặn tập đoàn, công ty, nhà xe, doanh nghiệp, tuyển dụng, bài Top 10...
+    if HARD_CORP_RE.search(text_no_landmark) or HARD_CORP_RE.search(snip_no_landmark):
+        return True
+    if VENUE_ENTITY_RE.search(first_lines) or VENUE_ENTITY_RE.search(snip_no_landmark):
+        return True
+
+    # 3. Riêng nhóm Spa / Nail / Thẩm mỹ / Xe ghép: CHỈ nhận bài nhu cầu của khách cá nhân,
+    # chặn mọi bài quảng cáo của chủ spa/nail/thẩm mỹ viện/tài xế/nhà xe.
+    topic_scope = f"{norm_auth}\n{first_lines}\n{snip_no_landmark}"
+    if SERVICE_TOPIC_RE.search(topic_scope):
+        if VENDOR_AD_RE.search(text_no_landmark) or VENDOR_AD_RE.search(snip_no_landmark):
+            return True
+        if not (PERSONAL_DEMAND_RE.search(text_no_landmark) or PERSONAL_DEMAND_RE.search(snip_no_landmark)):
+            return True
+
+    return False
 
 
 def clean_unicode_text(text: str) -> str:
