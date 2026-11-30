@@ -412,7 +412,7 @@ def list_all_phones() -> List[Dict]:
             SELECT id, phone, prefix, carrier, phone_type AS type, district, location, source, source_url, author, status, published_at, COALESCE(exported_at, '') AS exported_at, created_at
             FROM phones
             WHERE phone_type = 'Di động' AND length(phone) = 10
-            ORDER BY CASE WHEN published_at != '' THEN published_at ELSE replace(substr(created_at, 1, 19), 'T', ' ') END DESC, id DESC
+            ORDER BY replace(substr(created_at, 1, 19), 'T', ' ') DESC, id DESC
             """
         ).fetchall()
         items = [dict(r) for r in rows]

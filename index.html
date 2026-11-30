@@ -771,7 +771,7 @@ async function refreshFromDB(force = false) {
     const data = await resp.json();
     const incoming = data.records || [];
     const expCnt = incoming.reduce((acc, r) => acc + (r.exported_at ? 1 : 0), 0);
-    const first = incoming[0] ? `${incoming[0].phone}:${incoming[0].published_at}` : "";
+    const first = incoming[0] ? `${incoming[0].phone}:${incoming[0].created_at || incoming[0].published_at}` : "";
     const last = incoming.length ? incoming[incoming.length - 1].phone : "";
     const sig = `${incoming.length}|${expCnt}|${first}|${last}`;
     if (!force && sig === lastDataSig) return;
@@ -1000,7 +1000,7 @@ function applyFilters() {
 }
 
 function formatPostTime(ts) {
-  if (!ts || !ts.startsWith("202")) return "";
+  if (!ts || !/^20[2-9]\d/.test(ts)) return "";
   const m = ts.match(/^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}:\d{2})/);
   if (!m) return "";
   return `${m[3]}/${m[2]} ${m[4]}`;
@@ -1022,8 +1022,8 @@ function renderTable() {
     const checked = selectedPhones.has(r.phone) ? "checked" : "";
     const displayId = idSortDesc ? (filteredRecords.length - idx) : (idx + 1);
     const name = r.author && r.author.trim() ? r.author.trim() : "Cá nhân (Đà Nẵng)";
-    const postTime = formatPostTime(r.published_at);
-    const timeHtml = postTime ? `<span class="time-tag" title="Thời gian bài đăng">${postTime}</span>` : "";
+    const crawledTime = formatPostTime(r.created_at || r.published_at);
+    const timeHtml = crawledTime ? `<span class="time-tag" title="Thời gian bot quét vào">${crawledTime}</span>` : "";
     const expTime = formatPostTime(r.exported_at);
     const expHtml = r.exported_at
       ? `<span class="exported-tag" title="Đã xuất lúc ${escapeHtml(r.exported_at)}">✓ Đã xuất${expTime ? " " + expTime : ""}</span>`
