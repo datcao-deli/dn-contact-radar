@@ -1,5 +1,6 @@
 import json
 import os
+import random
 import sys
 import time
 import urllib.parse
@@ -17,7 +18,7 @@ except ImportError:
 
 import config
 from crawler_service import is_scan_budget_exhausted
-from utils import create_http_client, extract_danang_phones_from_text
+from utils import create_http_client, extract_danang_phones_from_text, is_dental_contact
 
 try:
     sys.stdout.reconfigure(line_buffering=True)
@@ -112,24 +113,34 @@ class ThreadsPublicPhoneCrawler:
             return {"added_phones": 0}
 
     def _build_extended_queries(self, base_queries: List[str]) -> List[str]:
+        industries = [
+            "bất động sản", "nhà đất", "xe ghép", "thuê xe", "thẩm mỹ", "nail",
+            "nối mi", "spa", "phun xăm", "salon tóc", "nội thất", "điện lạnh",
+            "khách sạn", "homestay", "nhà hàng", "cafe", "hoa tươi", "cưới hỏi",
+            "chuyển nhà", "tuyển dụng", "thanh lý", "bán xe",
+        ]
         prefixes = [
-            "090", "091", "092", "093", "094", "096", "097", "098", "099",
-            "081", "082", "083", "084", "085", "086", "088", "089",
-            "070", "076", "077", "078", "079",
-            "032", "033", "034", "035", "036", "037", "038", "039",
+            "0905", "0935", "090", "091", "093", "096", "097", "098",
+            "089", "088", "086", "070", "076", "077", "079", "035", "038", "039",
         ]
         out = list(base_queries)
         seen = set(out)
+        for ind in industries:
+            q = f"đà nẵng {ind}"
+            if q not in seen:
+                seen.add(q)
+                out.append(q)
         for p in prefixes:
             q = f"đà nẵng {p}"
             if q not in seen:
                 seen.add(q)
                 out.append(q)
+        random.shuffle(out)
         return out
 
     def chay(self):
         print("=" * 65)
-        print("🚀 KHỞI ĐỘNG BOT THREADS CÔNG KHAI (KHÔNG GIỚI HẠN BÀI)")
+        print("🚀 KHỞI ĐỘNG BOT THREADS ĐA NGÀNH ĐÀ NẴNG (TRỪ NHA KHOA)")
         print(f"📡 Backend Endpoint: {BACKEND_API_URL}")
         print("=" * 65)
 
@@ -148,7 +159,7 @@ class ThreadsPublicPhoneCrawler:
                 if is_scan_budget_exhausted(session_start):
                     break
                 q_clean = (q or "").strip()
-                if not q_clean:
+                if not q_clean or is_dental_contact(q_clean):
                     continue
                 print(f"\n🔍 [THREADS] Đang quét từ khóa: '{q_clean}'")
                 urls = [
@@ -166,7 +177,7 @@ class ThreadsPublicPhoneCrawler:
                         for p in posts:
                             if is_scan_budget_exhausted(session_start):
                                 break
-                            if p["url"] in seen_urls:
+                            if p["url"] in seen_urls or is_dental_contact(p["text"], p["text"], p["username"], p["url"]):
                                 continue
                             seen_urls.add(p["url"])
                             phones = extract_danang_phones_from_text(
@@ -199,11 +210,11 @@ class ThreadsPublicPhoneCrawler:
                 if HAS_DDGS and not is_scan_budget_exhausted(session_start):
                     try:
                         with DDGS(timeout=10, verify=False) as ddgs:
-                            for backend in ("yandex", "bing"):
+                            for backend in ("google", "yandex", "bing"):
                                 if is_scan_budget_exhausted(session_start):
                                     break
                                 try:
-                                    hits = list(ddgs.text(f'site:threads.com "{q_clean}"', backend=backend, region="vn-vi", max_results=20))
+                                    hits = list(ddgs.text(f'site:threads.com "{q_clean}" -nha-khoa', backend=backend, region="vn-vi", max_results=20))
                                 except Exception:
                                     hits = []
                                 for r in hits:
@@ -214,6 +225,8 @@ class ThreadsPublicPhoneCrawler:
                                         continue
                                     seen_urls.add(href)
                                     combined = f"{r.get('title', '')}\n{r.get('body', '')}"
+                                    if is_dental_contact(combined, combined, "", href):
+                                        continue
                                     phones = extract_danang_phones_from_text(
                                         text=combined,
                                         source_label="Threads",

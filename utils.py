@@ -95,22 +95,29 @@ BAD_NAME_WORDS = {
     "chủ nhà", "chủ trọ", "chính chủ", "admin", "cộng đồng",
 }
 
-STRONG_CORP_RE = re.compile(
-    r"(?:\bcông\s*ty\b|\bcong\s*ty\b|\bcty\b|\btnhh\b|\bcổ\s*phần\b|\bdoanh\s*nghiệp\b|"
-    r"\btập\s*đoàn\b|\bmã\s*số\s*thuế\b|\bgpkd\b|\bsàn\s*bđs\b|\bsàn\s*giao\s*dịch\b|"
-    r"\btổng\s*đài\b|\bcskh\b|\bphòng\s*nhân\s*sự\b|\bphòng\s*kinh\s*doanh\b|"
-    r"\bmôi\s*giới\b|\bnhà\s*đất\b|\bbất\s*động\s*sản\b|\bsàn\s*nhà\b|"
-    r"\bco\.?,?\s*ltd\b|\bjsc\b|\btop\s*\d+\s*(?:địa chỉ|quán|tiệm|shop|công ty|nhà xe))",
+DENTAL_RE = re.compile(
+    r"(?:"
+    r"\bnha\s*khoa\b|\bnhakhoa\b|"
+    r"\brăng\s*hàm\s*mặt\b|\brang\s*ham\s*mat\b|"
+    r"\bniềng\s*răng\b|\bnieng\s*rang\b|"
+    r"\btrồng\s*răng\b|\btrong\s*rang\b|"
+    r"\bbọc\s*răng\b|\bboc\s*rang\b|"
+    r"\brăng\s*sứ\b|\brang\s*su\b|"
+    r"\btẩy\s*trắng\s*răng\b|\btay\s*trang\s*rang\b|"
+    r"\bnhổ\s*răng\b|\bnho\s*rang\b|"
+    r"\bchỉnh\s*nha\b|\bchinh\s*nha\b|"
+    r"\bphòng\s*khám\s*(?:nha|răng)\b|\bphong\s*kham\s*(?:nha|rang)\b|"
+    r"\bbác\s*sĩ\s*(?:nha|răng)\b|\bnha\s*sĩ\b|\bnha\s*si\b|"
+    r"\bcấy\s*ghép\s*implant\b|\bimplant\s*răng\b|\b(?:nha|răng)\s*implant\b|"
+    r"\bdental\b|\bdentist\b|\borthodont|\binvisalign\b|\bveneer\s*răng\b|"
+    r"\bcạo\s*vôi\s*răng\b|\blấy\s*cao\s*răng\b|\btrám\s*răng\b|\bchữa\s*tủy\b"
+    r")",
     flags=re.IGNORECASE,
 )
 
-ENTITY_BIZ_RE = re.compile(
-    r"(?:\bhotline\b|\bcông\s*ty\b|\bcty\b|\btnhh\b|\bshowroom\b|\bđại\s*lý\b|\bnhà\s*phân\s*phối\b|"
-    r"\bcửa\s*hàng\b|\bsiêu\s*thị\b|\bshop\b|\bstore\b|\bmart\b|\bhotel\b|\bkhách\s*sạn\b|"
-    r"\bresort\b|\bnhà\s*hàng\b|\bcafe\b|\bcoffee\b|\bcà\s*phê\b|\bspa\b|\bsalon\b|"
-    r"\bthẩm\s*mỹ\b|\bnha\s*khoa\b|\bphòng\s*khám\b|\bbệnh\s*viện\b|\bhọc\s*viện\b|"
-    r"\bnhà\s*xe\b|\bhãng\s*xe\b|\btaxi\b|\btuyển\s*dụng\b|\bbảng\s*giá\b|\bchi\s*nhánh\b|"
-    r"\bcộng\s*đồng\s*nhà\s*đất\b|\bnhà\s*đất\b|\bmôi\s*giới\b)",
+DENTAL_URL_RE = re.compile(
+    r"(?:nha-?khoa|rang-?ham-?mat|nieng-?rang|trong-?rang|boc-?rang|rang-?su|"
+    r"chinh-?nha|dental|dentist|implant|nha-?si|nho-?rang|tay-?trang-?rang)",
     flags=re.IGNORECASE,
 )
 
@@ -119,40 +126,41 @@ LANDMARK_RE = re.compile(
     flags=re.IGNORECASE,
 )
 
-COMMERCIAL_DOMAINS = (
-    "top10danang.com", "mytour.vn", "booking.com", "agoda.com", "traveloka.com",
-    "hagiakhanh.com.vn", "xedihoian.com", "hoianit.com", "danang43.vn", "tpro.com.vn",
+EXCLUDED_NATIONWIDE_DOMAINS = (
+    "booking.com", "agoda.com", "traveloka.com",
     "vietnamworks.com", "topcv.vn", "thegioididong.com", "fptshop.com.vn", "dienmayxanh.com",
 )
 
 
-def is_company_contact(text: str, snippet: str, author: str = "", source_url: str = "") -> bool:
+def is_dental_contact(text: str, snippet: str = "", author: str = "", source_url: str = "") -> bool:
+    """Loại bỏ hoàn toàn mọi liên hệ thuộc ngành Nha khoa / Răng hàm mặt."""
     url_low = (source_url or "").lower()
-    if any(dom in url_low for dom in COMMERCIAL_DOMAINS):
+    if DENTAL_URL_RE.search(url_low):
+        return True
+
+    norm_auth = clean_unicode_text(author or "")
+    if DENTAL_RE.search(norm_auth):
+        return True
+
+    norm_snip = clean_unicode_text(snippet or "")
+    snip_no_landmark = LANDMARK_RE.sub(" ", norm_snip)
+    if DENTAL_RE.search(snip_no_landmark):
         return True
 
     norm_text = clean_unicode_text(text or "")
-    norm_snip = clean_unicode_text(snippet or "")
-    norm_auth = clean_unicode_text(author or "")
-
-    # 1. Strong corporate/legal/agency markers
-    if STRONG_CORP_RE.search(norm_auth):
-        return True
     text_no_landmark = LANDMARK_RE.sub(" ", norm_text)
-    if STRONG_CORP_RE.search(text_no_landmark):
-        return True
-
-    # 2. Business/venue/hotline markers in author name or immediately around the phone (excluding landmarks like 'gần khách sạn')
-    snip_no_landmark = LANDMARK_RE.sub(" ", norm_snip)
-    if ENTITY_BIZ_RE.search(norm_auth) or ENTITY_BIZ_RE.search(snip_no_landmark):
-        return True
-
-    # 3. Title / first line of post is a business/shop/hotel/article
-    first_line = text_no_landmark.splitlines()[0] if text_no_landmark.splitlines() else ""
-    if ENTITY_BIZ_RE.search(first_line):
+    if DENTAL_RE.search(text_no_landmark):
         return True
 
     return False
+
+
+def is_company_contact(text: str, snippet: str, author: str = "", source_url: str = "") -> bool:
+    """Mở rộng đa ngành tại Đà Nẵng: chỉ chặn chuỗi sàn lớn không phù hợp và toàn bộ ngành Nha khoa."""
+    url_low = (source_url or "").lower()
+    if any(dom in url_low for dom in EXCLUDED_NATIONWIDE_DOMAINS):
+        return True
+    return is_dental_contact(text, snippet, author, source_url)
 
 
 def clean_unicode_text(text: str) -> str:
@@ -323,6 +331,8 @@ def extract_danang_phones_from_text(
         e_idx = min(line_end, m.end() + 85)
         snippet = re.sub(r"\s+", " ", norm_text[s_idx:e_idx]).strip()
 
+        if is_dental_contact(f"{norm_hint}\n{norm_text}", snippet, author, source_url):
+            continue
         if only_personal and is_company_contact(f"{norm_hint}\n{norm_text}", snippet, author, source_url):
             continue
 

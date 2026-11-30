@@ -1,5 +1,6 @@
 import json
 import os
+import random
 import re
 import sys
 import time
@@ -18,7 +19,7 @@ except ImportError:
 
 import config
 from crawler_service import is_scan_budget_exhausted
-from utils import create_http_client, extract_danang_phones_from_text
+from utils import create_http_client, extract_danang_phones_from_text, is_dental_contact
 
 try:
     sys.stdout.reconfigure(line_buffering=True)
@@ -306,22 +307,28 @@ class FacebookPublicPhoneCrawler:
             return "", ""
 
     def _build_extended_fb_dorks(self, base_dorks: List[str]) -> List[str]:
+        industries = [
+            "bất động sản", "nhà đất", "xe ghép", "thuê xe", "thẩm mỹ", "nail",
+            "nối mi", "phun xăm", "spa", "salon tóc", "nội thất", "điện lạnh",
+            "xây dựng", "chuyển nhà", "khách sạn", "homestay", "nhà hàng", "cafe",
+            "hoa tươi", "cưới hỏi", "tuyển dụng", "thanh lý", "bán xe",
+        ]
         prefixes = [
-            "090", "091", "092", "093", "094", "096", "097", "098", "099",
-            "081", "082", "083", "084", "085", "086", "088", "089",
-            "070", "076", "077", "078", "079",
-            "032", "033", "034", "035", "036", "037", "038", "039",
+            "0905", "0935", "090", "091", "093", "096", "097", "098",
+            "089", "088", "086", "070", "076", "077", "079", "035", "038", "039",
         ]
         out = list(base_dorks)
         seen = set(out)
-        for p in prefixes:
-            for d in (
-                f'site:facebook.com/groups "Đà Nẵng" "{p}"',
-                f'site:facebook.com "Đà Nẵng" "chính chủ" "{p}"',
-            ):
-                if d not in seen:
-                    seen.add(d)
-                    out.append(d)
+        for ind in industries:
+            for p in random.sample(prefixes, min(2, len(prefixes))):
+                for d in (
+                    f'site:facebook.com/groups "Đà Nẵng" "{ind}" "{p}" -nha-khoa',
+                    f'site:facebook.com "Đà Nẵng" "{ind}" "{p}" -nha-khoa',
+                ):
+                    if d not in seen:
+                        seen.add(d)
+                        out.append(d)
+        random.shuffle(out)
         return out
 
     def quet_search_cong_khai(
@@ -340,10 +347,10 @@ class FacebookPublicPhoneCrawler:
         for dork in self._build_extended_fb_dorks(dorks):
             if is_scan_budget_exhausted(session_start):
                 break
-            print(f"\n🔍 [SEARCH FB CÔNG KHAI] {dork}")
+            print(f"\n🔍 [SEARCH FB ĐA NGÀNH] {dork}")
             try:
                 with DDGS(timeout=10, verify=False) as ddgs:
-                    for backend in ("yandex", "bing"):
+                    for backend in ("google", "yandex", "bing"):
                         if is_scan_budget_exhausted(session_start):
                             break
                         try:
@@ -361,6 +368,8 @@ class FacebookPublicPhoneCrawler:
                             # Chỉ đọc snippet công khai từ công cụ tìm kiếm để tránh bị Meta rate-limit IP
                             title = r.get("title", "")
                             snippet = r.get("body", "")
+                            if is_dental_contact(title, snippet, "", href):
+                                continue
                             resolved_time = ""
                             combined = f"{title}\n{snippet}"
                             phones = extract_danang_phones_from_text(
