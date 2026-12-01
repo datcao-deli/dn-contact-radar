@@ -367,15 +367,25 @@ def upsert_phones_batch(records: List[Dict], post_id: Optional[int] = None, publ
             ).fetchone()
             if existing:
                 duplicates += 1
+                from utils import clean_author_candidate, is_invalid_author_name
                 new_dist = _clip(rec.get("district") or existing["district"], 128)
                 new_loc = _clip(rec.get("location") or existing["location"], 255)
-                new_auth = _clip(rec.get("author") or existing["author"], 255)
+                ex_auth = existing["author"] or ""
+                rec_auth = clean_author_candidate(rec.get("author") or "")
+                ex_auth_weak = (not ex_auth) or is_invalid_author_name(ex_auth) or ex_auth == "Cá nhân (Đà Nẵng)"
+                rec_auth_good = bool(rec_auth) and rec_auth != "Cá nhân (Đà Nẵng)"
+                if rec_auth_good:
+                    new_auth = _clip(rec_auth, 255)
+                elif not ex_auth_weak:
+                    new_auth = _clip(ex_auth, 255)
+                else:
+                    new_auth = "Cá nhân (Đà Nẵng)"
                 ex_pub = existing["published_at"] or ""
                 is_newer = bool(rec_pub and (not ex_pub or rec_pub > ex_pub))
                 should_update = (
                     is_newer
                     or (existing["district"] == "Đà Nẵng (Chung)" and new_dist != "Đà Nẵng (Chung)")
-                    or (existing["author"] in ("", "Thành viên Facebook", "Facebook Public Search", "Cá nhân (Đà Nẵng)") and new_auth not in ("", "Cá nhân (Đà Nẵng)"))
+                    or (ex_auth_weak and new_auth != ex_auth)
                     or (len(new_loc) > len(existing["location"]) and existing["location"] in ("Đà Nẵng", "Đà Nẵng (Chung)"))
                 )
                 if should_update:
@@ -396,6 +406,8 @@ def upsert_phones_batch(records: List[Dict], post_id: Optional[int] = None, publ
                         ),
                     )
                 continue
+            from utils import clean_author_candidate
+            safe_author = clean_author_candidate(rec.get("author") or "") or "Cá nhân (Đà Nẵng)"
             db.execute(
                 """
                 INSERT INTO phones (phone, prefix, carrier, phone_type, district, location, source, source_url, author, post_id, status, published_at, exported_at, created_at, updated_at)
@@ -410,7 +422,7 @@ def upsert_phones_batch(records: List[Dict], post_id: Optional[int] = None, publ
                     _clip(rec["location"], 255),
                     _clip(rec.get("source", "Manual"), 128),
                     rec_url,
-                    _clip(rec.get("author", "Cá nhân (Đà Nẵng)"), 255),
+                    _clip(safe_author, 255),
                     post_id,
                     _clip(rec.get("status", "Cá nhân"), 64),
                     rec_pub,
@@ -532,6 +544,42 @@ def cleanup_unexported_directory_noise() -> int:
                 """
             )
             return int(cur.rowcount)
+    except Exception:
+        return 0
+
+
+def cleanup_invalid_phone_authors() -> int:
+    """Làm sạch các dòng có cột TÊN bị lưu nhầm thành SĐT, email (@vietid/@gmail) hoặc nhãn khách vãng lai."""
+    try:
+        from utils import extract_contact_name, is_invalid_author_name
+        ts = now_vn_iso()
+        with get_db() as db:
+            rows = db.execute("SELECT id, author, post_id FROM phones").fetchall()
+            bad_rows = [r for r in rows if is_invalid_author_name(r["author"] or "")]
+            if not bad_rows:
+                return 0
+            post_ids = list(dict.fromkeys(r["post_id"] for r in bad_rows if r["post_id"]))
+            post_texts: Dict[int, str] = {}
+            for i in range(0, len(post_ids), 200):
+                chunk = post_ids[i : i + 200]
+                placeholders = ",".join("?" for _ in chunk)
+                for pr in db.execute(
+                    f"SELECT id, noi_dung_tho FROM raw_posts WHERE id IN ({placeholders})",
+                    chunk,
+                ).fetchall():
+                    post_texts[int(pr["id"])] = pr["noi_dung_tho"] or ""
+
+            updated = 0
+            for r in bad_rows:
+                raw_txt = post_texts.get(int(r["post_id"]), "") if r["post_id"] else ""
+                fixed = _clip(extract_contact_name(raw_txt, raw_txt, r["author"] or ""), 255) or "Cá nhân (Đà Nẵng)"
+                if fixed != (r["author"] or ""):
+                    db.execute(
+                        "UPDATE phones SET author = ?, updated_at = ? WHERE id = ?",
+                        (fixed, ts, r["id"]),
+                    )
+                    updated += 1
+            return updated
     except Exception:
         return 0
 

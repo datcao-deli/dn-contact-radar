@@ -46,6 +46,9 @@ def _deferred_boot_tasks():
     removed = database.cleanup_unexported_directory_noise()
     if removed:
         print(f"🧹 Đã dọn {removed} SĐT doanh nghiệp/nhà xe chưa xuất từ nguồn danh bạ cũ.", flush=True)
+    fixed_authors = database.cleanup_invalid_phone_authors()
+    if fixed_authors:
+        print(f"🧹 Đã chuẩn hóa {fixed_authors} tên liên hệ bị ghi nhầm thành SĐT/email.", flush=True)
     giam_sat_va_tu_phuc_hoi_crawler()
 
 

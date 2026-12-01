@@ -84,6 +84,7 @@ DN_BBOX = "15.93,107.88,16.22,108.35"
 GENERIC_AUTHORS = {
     "", "thành viên facebook", "thành viên ẩn danh", "anonymous participant",
     "facebook public search", "threads search", "facebook user", "ẩn danh",
+    "khách vãng lai", "người dùng", "chưa cập nhật", "không tên", "guest", "unknown", "user",
 }
 
 BAD_NAME_WORDS = {
@@ -93,6 +94,10 @@ BAD_NAME_WORDS = {
     "địa chỉ", "chi nhánh", "cửa hàng", "công ty", "văn phòng", "inbox", "nhắn tin",
     "đặt hàng", "đặt xe", "giá", "bảng giá", "khuyến mãi", "mọi người", "các bạn",
     "chủ nhà", "chủ trọ", "chính chủ", "admin", "cộng đồng",
+    "trực tiếp", "xem nhà", "xem đất", "xem phòng", "khách vãng lai",
+    "ngay", "biết thêm", "để biết", "mua bán", "cho thuê",
+    "anh chị", "chị em", "anh em", "quý khách", "cô bác", "chú bác",
+    "đà nẵng", "hải châu", "sơn trà", "thanh khê", "liên chiểu", "cẩm lệ", "hòa vang", "ngũ hành sơn",
 }
 
 DENTAL_RE = re.compile(
@@ -328,32 +333,95 @@ def has_other_city_signal(text: str) -> bool:
     return any(k in low for k in OTHER_CITY_KEYWORDS)
 
 
+EMAIL_AUTHOR_RE = re.compile(r"[^\s@]+@[^\s@]+")
+MASKED_PHONE_RE = re.compile(r"(?<!\d)(?:\+?84|0)\d{2,7}[\*xX]{2,}(?!\d)")
+
+
+def clean_author_candidate(raw: str) -> str:
+    """Làm sạch tên liên hệ: loại bỏ SĐT, SĐT che sao, email (@vietid/@gmail) và nhãn chung chung."""
+    auth = re.sub(r"\s+", " ", clean_unicode_text(raw or "")).strip(" .:-–|/()[]")
+    if not auth:
+        return ""
+    # Loại email (nhưng vẫn giữ @username của Threads bắt đầu bằng '@')
+    if EMAIL_AUTHOR_RE.search(auth):
+        return ""
+    # Gỡ SĐT hoặc SĐT che sao bị dính vào tên (vd: "Anh Minh 0905123456" -> "Anh Minh", "0935393159" -> "")
+    auth = PHONE_RE.sub(" ", auth)
+    auth = MASKED_PHONE_RE.sub(" ", auth)
+    auth = re.sub(r"\b(?:sdt|sđt|lh|liên hệ|zalo|zl|call|tel)\b[:.\-\s]*$", "", auth, flags=re.IGNORECASE)
+    auth = re.sub(r"\s+", " ", auth).strip(" .:-–|/()[]")
+    if not auth:
+        return ""
+    low = auth.lower()
+    if low in GENERIC_AUTHORS or low in BAD_NAME_WORDS:
+        return ""
+    digits_cnt = sum(ch.isdigit() for ch in auth)
+    letters_cnt = sum(ch.isalpha() for ch in auth)
+    # Chặn chuỗi toàn số / SĐT / mã số (vd: 0935393159, 84935393159, user1234567)
+    if digits_cnt >= 7 or letters_cnt < 2 or (digits_cnt >= 5 and digits_cnt >= letters_cnt):
+        return ""
+    return auth[:45]
+
+
+def is_invalid_author_name(raw: str) -> bool:
+    """Kiểm tra tên liên hệ hiện tại có phải SĐT, email, hoặc nhãn rác cần làm sạch hay không."""
+    s = (raw or "").strip()
+    if not s or s.lower() in GENERIC_AUTHORS:
+        return True
+    if EMAIL_AUTHOR_RE.search(s) or PHONE_RE.search(s) or MASKED_PHONE_RE.search(s):
+        return True
+    digits_cnt = sum(ch.isdigit() for ch in s)
+    letters_cnt = sum(ch.isalpha() for ch in s)
+    if digits_cnt >= 7 or letters_cnt < 2:
+        return True
+    return False
+
+
 def extract_contact_name(text: str, snippet: str, fallback_author: str = "") -> str:
     norm_snip = clean_unicode_text(snippet or "")
     norm_text = clean_unicode_text(text or "")
-    auth = clean_unicode_text(fallback_author or "").strip()
+    clean_auth = clean_author_candidate(fallback_author)
 
-    if auth and auth.lower() not in GENERIC_AUTHORS and auth.lower() not in BAD_NAME_WORDS:
-        return auth[:45]
+    if clean_auth:
+        return clean_auth
 
-    name_patterns = [
+    # 1. Tìm tên người trong đoạn quanh SĐT (snippet)
+    snip_patterns = [
         r"(?:Mr|Ms|Mrs|Miss|Anh|Chị|Em|Cô|Chú|Bác|Liên hệ|LH)\.?[\s:]+([A-ZÀ-Ỹa-zà-ỹ]{1,16}(?:\s+[A-ZÀ-Ỹa-zà-ỹ]{1,16}){0,2})",
         r"([A-ZÀ-Ỹ][a-zà-ỹ]{1,12}(?:\s+[A-ZÀ-Ỹa-zà-ỹ]{1,12}){1,2})\s*[:\-–]\s*(?:\+?84|0)\d",
     ]
-    for pat in name_patterns:
+    for pat in snip_patterns:
         m = re.search(pat, norm_snip)
         if m:
             cand = re.sub(r"\s+", " ", m.group(0 if pat.startswith("(?:Mr|Ms") else 1)).strip(" .:-–")
             if pat.startswith("(?:Mr|Ms"):
                 cand = re.sub(r"^(?:Liên hệ|LH)\s*[:\-]?\s*", "", cand, flags=re.IGNORECASE).strip()
                 cand = re.sub(r"\b(Mr|Ms|Mrs|Miss)\s*[:.\-]+\s*", r"\1. ", cand)
+            cand = clean_author_candidate(cand)
+            cand_low = cand.lower()
+            if 2 <= len(cand) <= 32 and cand_low not in BAD_NAME_WORDS and not any(bad in cand_low for bad in BAD_NAME_WORDS):
+                return cand
+
+    # 2. Tìm tên riêng có viết hoa sau danh xưng trong toàn bài (khi tác giả gốc là SĐT/email)
+    body_patterns = [
+        r"\b(?:Mr|Ms|Mrs|Miss|Anh|Chị|Cô|Chú|Bác)\.?\s+([A-ZÀ-Ỹ][a-zà-ỹ]{1,14}(?:\s+[A-ZÀ-Ỹ][a-zà-ỹ]{1,14}){0,2})",
+        r"\b([A-ZÀ-Ỹ][a-zà-ỹ]{1,12}(?:\s+[A-ZÀ-Ỹ][a-zà-ỹ]{1,12}){1,2})\s*[:\-–]\s*(?:\+?84|0)[35789]\d",
+    ]
+    for pat in body_patterns:
+        m = re.search(pat, norm_text)
+        if m:
+            cand = re.sub(r"\s+", " ", m.group(0 if pat.startswith(r"\b(?:Mr") else 1)).strip(" .:-–")
+            cand = re.sub(r"\b(Mr|Ms|Mrs|Miss)\s*[:.\-]+\s*", r"\1. ", cand)
+            cand = clean_author_candidate(cand)
             cand_low = cand.lower()
             if 2 <= len(cand) <= 32 and cand_low not in BAD_NAME_WORDS and not any(bad in cand_low for bad in BAD_NAME_WORDS):
                 return cand
 
     m_owner = re.search(r"(?:Chính chủ|Host)\s+([A-ZÀ-Ỹ][a-zà-ỹA-ZÀ-Ỹ]{1,14}(?:\s+[A-ZÀ-Ỹ][a-zà-ỹA-ZÀ-Ỹ]{1,14}){0,2})", norm_text)
     if m_owner:
-        return m_owner.group(0).strip()[:32]
+        cand = clean_author_candidate(m_owner.group(0))
+        if cand:
+            return cand[:32]
 
     return "Cá nhân (Đà Nẵng)"
 

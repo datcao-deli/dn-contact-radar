@@ -21,6 +21,7 @@ import database
 from crawler_service import is_scan_budget_exhausted
 from utils import (
     PHONE_RE,
+    clean_author_candidate,
     clean_unicode_text,
     create_http_client,
     detect_district,
@@ -575,11 +576,12 @@ class WebAndOSMPhoneCrawler:
         source_label: str,
         label: str,
     ) -> int:
+        clean_name = clean_author_candidate(name)
         phones = extract_danang_phones_from_text(
             text=text_blob,
             source_label=source_label,
             source_url=durl,
-            author=name,
+            author=clean_name,
             context_hint=addr,
             only_danang=True,
             only_personal=True,
@@ -591,7 +593,7 @@ class WebAndOSMPhoneCrawler:
             nguon="web",
             source_ref=addr,
             post_url=durl,
-            author=name,
+            author=clean_name,
             thoi_gian_tao=published_at or FALLBACK_OLD_TS,
         )
         added = int(res.get("added_phones", 0))
