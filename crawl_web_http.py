@@ -25,6 +25,7 @@ from utils import (
     create_http_client,
     detect_district,
     extract_danang_phones_from_text,
+    has_other_city_signal,
     is_company_contact,
     is_dental_contact,
     scrape_osm_danang,
@@ -47,7 +48,8 @@ TROMOI_EXCLUDED_PHONES = {"0332661579", "0385286189"}
 THUEPHONGTRO_EXCLUDED_PHONES = {"0938346879", "0909316890"}
 ALONHADAT_EXCLUDED_PHONES = {"0857001001", "0857002002", "0762003003", "02543890425"}
 GULAND_EXCLUDED_PHONES = {"0985771133", "0937599768"}
-VIECLAMDN_EXCLUDED_PHONES = {"0777519555", "0357989536"}
+RONGBAY_EXCLUDED_PHONES = {"0936194226", "02473095555"}
+OTO_EXCLUDED_PHONES = {"0904573739"}
 
 
 def _safe_date_str(y: int, mo: int, d: int, hh: int = 0, mm: int = 0) -> str:
@@ -60,7 +62,7 @@ def _safe_date_str(y: int, mo: int, d: int, hh: int = 0, mm: int = 0) -> str:
 
 
 def parse_phongtro123_datetime(raw_text: str) -> str:
-    """Chuẩn hóa chuỗi ngày đăng / cập nhật trên các trang phòng trọ thành YYYY-MM-DD HH:MM:SS."""
+    """Chuẩn hóa chuỗi ngày đăng / cập nhật trên các trang rao vặt thành YYYY-MM-DD HH:MM:SS."""
     txt = re.sub(r"\s+", " ", (raw_text or "")).strip()
     if not txt:
         return ""
@@ -110,6 +112,13 @@ def parse_phongtro123_datetime(raw_text: str) -> str:
     if m_dmy:
         d, mo, y = map(int, m_dmy.groups())
         res = _safe_date_str(y, mo, d, 0, 0)
+        if res:
+            return res
+
+    m_dmy2 = re.search(r"\b(\d{1,2})[-/](\d{1,2})[-/](\d{2})\b", txt)
+    if m_dmy2:
+        d, mo, y2 = map(int, m_dmy2.groups())
+        res = _safe_date_str(2000 + y2, mo, d, 0, 0)
         if res:
             return res
 
@@ -353,89 +362,134 @@ def parse_alonhadat_detail(html_str: str) -> Tuple[str, str, str, List[str], str
     return clean_unicode_text(name), clean_unicode_text(address or title), clean_unicode_text(f"{title}\n{desc}"), phones, published_at
 
 
-def parse_vieclamdanang_detail(html_str: str) -> Tuple[str, str, str, List[str], str]:
+def parse_rongbay_detail(html_str: str) -> Tuple[str, str, str, List[str], str]:
     soup = BeautifulSoup(html_str, "html.parser")
     name = ""
     address = ""
     phones: List[str] = []
     published_at = ""
 
-    for sel in (".company-name", ".name-company", "h2.company", ".employer-name", ".title-company"):
-        el = soup.select_one(sel)
-        if el and el.get_text(strip=True):
-            name = el.get_text(" ", strip=True)[:60]
+    # 1. Lấy chính xác từ biến dữ liệu tin đăng trên trang (ổn định kể cả khi HTML có thẻ lỗi)
+    m_city = re.search(r"var\s+city_name\s*=\s*['\"]([^'\"]+)['\"]", html_str)
+    city_name = clean_unicode_text(m_city.group(1)).strip() if m_city else ""
+    if city_name and "đà nẵng" not in city_name.lower():
+        return "", "", "", [], ""
+
+    for pat in (
+        r"var\s+(?:row_ad_username|ad_username)\s*=\s*['\"]([^'\"]{1,60})['\"]",
+        r'class="[^"]*chat_shop[^"]*"[^>]*data-name="([^"]{1,60})"',
+    ):
+        m_name = re.search(pat, html_str)
+        if m_name:
+            name = re.sub(r"\s+", " ", m_name.group(1)).strip()[:50]
             break
 
+    if not name:
+        name_el = soup.select_one(".name_store, .name_user, .user_name, .name_contact")
+        if name_el:
+            name = re.sub(r"\s+", " ", name_el.get_text(" ", strip=True))[:50]
+
+    seen_digits = set()
+    for pat in (
+        r"var\s+(?:ad_mobile|ad_user_mobile|row_ad_mobile)\s*=\s*['\"]([^'\"]+)['\"]",
+    ):
+        for raw_m in re.findall(pat, html_str):
+            for m in PHONE_RE.findall(raw_m):
+                digits = re.sub(r"\D+", "", m)
+                if digits and digits not in RONGBAY_EXCLUDED_PHONES and digits not in seen_digits:
+                    seen_digits.add(digits)
+                    phones.append(m)
+
+    for sel in ("#mobile_show", ".call_user", ".show_mobile", ".phone_contact"):
+        for el in soup.select(sel):
+            for m in PHONE_RE.findall(el.get_text(" ", strip=True)):
+                digits = re.sub(r"\D+", "", m)
+                if digits and digits not in RONGBAY_EXCLUDED_PHONES and digits not in seen_digits:
+                    seen_digits.add(digits)
+                    phones.append(m)
+
     title = soup.title.string.strip() if soup.title and soup.title.string else ""
-    body_text = soup.get_text("\n", strip=True)
-    relevant_lines: List[str] = []
+    title = re.sub(r"\s*\|\s*Rongbay.*$", "", title, flags=re.I).strip()
 
-    for ln in body_text.splitlines():
-        clean_ln = re.sub(r"\s+", " ", ln).strip()
-        if not clean_ln:
-            continue
-        low = clean_ln.lower()
-        if not address and ("địa chỉ" in low or "nơi làm việc" in low) and len(clean_ln) <= 160:
-            address = re.sub(r"^(?:địa chỉ|nơi làm việc)\s*[:\-]?\s*", "", clean_ln, flags=re.I).strip()
-        for m in PHONE_RE.findall(clean_ln):
+    desc_el = soup.select_one(".info_text, .content_detail, #content_detail")
+    desc = desc_el.get_text("\n", strip=True)[:700] if desc_el else ""
+
+    if not phones and desc:
+        for m in PHONE_RE.findall(desc):
             digits = re.sub(r"\D+", "", m)
-            if not digits or digits in VIECLAMDN_EXCLUDED_PHONES:
-                continue
-            if digits not in {re.sub(r"\D+", "", p) for p in phones}:
+            if digits and digits not in RONGBAY_EXCLUDED_PHONES and digits not in seen_digits:
+                seen_digits.add(digits)
                 phones.append(m)
-                relevant_lines.append(clean_ln)
-                if not name:
-                    m_person = re.search(r"(?:Ms|Mr|Anh|Chị|Mrs)\.?\s+[A-ZÀ-Ỹa-zà-ỹ]{1,16}(?:\s+[A-ZÀ-Ỹa-zà-ỹ]{1,16}){0,2}", clean_ln)
-                    if m_person:
-                        name = m_person.group(0).strip()
 
-    if not name and title:
-        name = re.split(r"\s*[|\-–]\s*", title)[0].strip()[:50]
+    date_el = soup.select_one(".date, .time_up, .note_time")
+    if date_el:
+        published_at = parse_phongtro123_datetime(date_el.get_text(" ", strip=True))
 
-    desc = "\n".join(relevant_lines[:8])
-    return clean_unicode_text(name), clean_unicode_text(address or title), clean_unicode_text(f"{title}\n{desc}"), phones, published_at
+    dist = detect_district(f"{title}\n{desc}")
+    address = f"Quận {dist}, Đà Nẵng" if dist != "Đà Nẵng (Chung)" else title[:95]
+    return clean_unicode_text(name), clean_unicode_text(address), clean_unicode_text(f"{title}\n{desc}"), phones, published_at
 
 
-GENERIC_WP_HEADINGS = {
-    "thông tin liên hệ", "liên hệ", "thông tin chi tiết", "địa chỉ liên hệ",
-    "lời kết", "kết luận", "tổng kết", "tổng hợp", "bảng giá", "giới thiệu",
-}
+def parse_oto_detail(html_str: str) -> Tuple[str, str, str, List[str], str]:
+    soup = BeautifulSoup(html_str, "html.parser")
+    name = ""
+    address = ""
+    phones: List[str] = []
+    published_at = ""
 
+    box = soup.select_one(".box-info-salon")
+    if box:
+        name_el = box.select_one("h3.name, a.name")
+        if name_el:
+            name = re.sub(r"\s+", " ", name_el.get_text(" ", strip=True))[:50]
+        loc_el = box.select_one(".location")
+        if loc_el:
+            address = re.sub(r"\s+", " ", loc_el.get_text(" ", strip=True)).strip(" ,.-")
 
-def _clean_section_heading(raw_heading: str) -> str:
-    s = clean_unicode_text(raw_heading or "").strip()
-    s = re.sub(r"^(?:top\s*)?\d+(?:\.\d+)?\s*[.):\-–]\s*", "", s, flags=re.I).strip()
-    if " – " in s and len(s) > 42:
-        s = s.split(" – ", 1)[0].strip()
-    elif " - " in s and len(s) > 42:
-        s = s.split(" - ", 1)[0].strip()
-    s = s[:55].strip(" .:-–|")
-    if s.lower() in GENERIC_WP_HEADINGS:
-        return ""
-    return s
+    seen_digits = set()
+    for pat in (
+        r'data-phone=["\'](0\d{9})["\'][^>]{0,120}viewMobile',
+        r'onclick=["\']viewMobile[^"\']*["\'][^>]{0,120}data-phone=["\'](0\d{9})["\']',
+        r'href=["\']https?://zalo\.me/(0\d{9})["\']',
+        r'Thông tin chi tiết vui lòng liên hệ:.*?SĐT:\s*(0[\d\.\-\s]{8,11})',
+    ):
+        for raw_m in re.findall(pat, html_str, flags=re.IGNORECASE | re.DOTALL):
+            for m in PHONE_RE.findall(raw_m):
+                digits = re.sub(r"\D+", "", m)
+                if digits and digits not in OTO_EXCLUDED_PHONES and digits not in seen_digits:
+                    seen_digits.add(digits)
+                    phones.append(m)
+        if phones:
+            break
 
+    if not phones:
+        for el in soup.select(".box-contact [data-phone], .box-info-salon [data-phone]"):
+            raw_p = (el.get("data-phone") or "").strip()
+            digits = re.sub(r"\D+", "", raw_p)
+            if digits and digits not in OTO_EXCLUDED_PHONES and digits not in seen_digits:
+                seen_digits.add(digits)
+                phones.append(raw_p)
 
-def _split_wp_sections(html_str: str) -> List[Tuple[str, str]]:
-    """Tách bài viết danh bạ WordPress theo từng mục H2/H3 để giữ đúng tên cửa hàng/dịch vụ kèm SĐT."""
-    soup = BeautifulSoup(html_str or "", "html.parser")
-    sections: List[Tuple[str, str]] = []
-    cur_heading = ""
-    cur_parts: List[str] = []
+    if not phones:
+        contact_box = soup.select_one(".box-contact")
+        if contact_box:
+            for m in PHONE_RE.findall(contact_box.get_text(" ", strip=True)):
+                digits = re.sub(r"\D+", "", m)
+                if digits and digits not in OTO_EXCLUDED_PHONES and digits not in seen_digits:
+                    seen_digits.add(digits)
+                    phones.append(m)
 
-    for el in soup.find_all(["h2", "h3", "p", "li", "tr", "blockquote"]):
-        if el.name in ("h2", "h3"):
-            if cur_parts:
-                sections.append((cur_heading, "\n".join(cur_parts)))
-                cur_parts = []
-            cur_heading = _clean_section_heading(el.get_text(" ", strip=True))
-        else:
-            txt = re.sub(r"\s+", " ", el.get_text(" ", strip=True)).strip()
-            if txt and txt not in cur_parts[-2:]:
-                cur_parts.append(txt)
-
-    if cur_parts:
-        sections.append((cur_heading, "\n".join(cur_parts)))
-    return sections
+    title = soup.title.string.strip() if soup.title and soup.title.string else ""
+    title = re.sub(r"\s*\|\s*Oto\.com\.vn.*$", "", title, flags=re.I).strip()
+    info_el = soup.select_one(".box-info-detail")
+    info_txt = re.sub(r"\s+", " ", info_el.get_text(" ", strip=True))[:350] if info_el else ""
+    return (
+        clean_unicode_text(name),
+        clean_unicode_text(address or "Đà Nẵng"),
+        clean_unicode_text(f"{title}\n{info_txt}"),
+        phones,
+        published_at,
+    )
 
 
 class WebAndOSMPhoneCrawler:
@@ -444,15 +498,26 @@ class WebAndOSMPhoneCrawler:
         self._root_page_cursor = self._load_cursors()
 
     def _load_cursors(self) -> dict:
+        merged: dict = {}
         if os.path.exists(config.WEB_CURSORS_FILE):
             try:
                 with open(config.WEB_CURSORS_FILE, "r", encoding="utf-8") as f:
                     data = json.load(f)
                 if isinstance(data, dict):
-                    return data
+                    for k, v in data.items():
+                        try:
+                            merged[k] = max(1, int(v))
+                        except Exception:
+                            pass
             except Exception:
                 pass
-        return {}
+        try:
+            db_cursors = database.get_web_cursors()
+            for k, v in db_cursors.items():
+                merged[k] = max(int(merged.get(k, 1)), int(v))
+        except Exception:
+            pass
+        return merged
 
     def _save_cursors(self) -> None:
         try:
@@ -460,6 +525,12 @@ class WebAndOSMPhoneCrawler:
                 json.dump(self._root_page_cursor, f, ensure_ascii=False, indent=2)
         except Exception:
             pass
+
+    def _set_cursor(self, root: str, page: int) -> None:
+        safe_page = max(1, int(page))
+        self._root_page_cursor[root] = safe_page
+        database.set_web_cursor(root, safe_page)
+        self._save_cursors()
 
     def gui_bai_viet_ve_backend(
         self,
@@ -566,19 +637,38 @@ class WebAndOSMPhoneCrawler:
         text_blob = f"Đà Nẵng\n{clean_desc}\nĐịa chỉ: {addr}{phone_line}"
         return self._submit_web_contact(text_blob, addr, durl, name, published_at, "BĐS Đà Nẵng (Alonhadat)", label)
 
-    def _process_vieclamdanang_detail_url(self, durl: str, label: str = "") -> int:
+    def _process_rongbay_detail_url(self, durl: str, label: str = "") -> int:
         resp = self.client.get(durl)
         if resp.status_code != 200:
             return 0
-        name, addr, desc, raw_phones, published_at = parse_vieclamdanang_detail(resp.text)
-        if not raw_phones or is_dental_contact(f"{name}\n{desc}", desc, name, durl):
+        name, addr, desc, raw_phones, published_at = parse_rongbay_detail(resp.text)
+        if not raw_phones or is_dental_contact(desc, desc, name, durl):
+            return 0
+        # Loại bỏ các tin rao tỉnh khác đăng chéo mục Đà Nẵng (vd: Điện Bàn, Quảng Nam, TP.HCM...)
+        if has_other_city_signal(desc) and detect_district(desc) == "Đà Nẵng (Chung)" and "đà nẵng" not in desc.lower():
             return 0
         clean_desc = desc
-        for ex in VIECLAMDN_EXCLUDED_PHONES:
+        for ex in RONGBAY_EXCLUDED_PHONES:
             clean_desc = clean_desc.replace(ex, "")
         phone_line = f"\nLiên hệ {name}: " + " / ".join(raw_phones)
         text_blob = f"Đà Nẵng\n{clean_desc}\nĐịa chỉ: {addr}{phone_line}"
-        return self._submit_web_contact(text_blob, addr, durl, name, published_at, "Đa ngành (Việc làm ĐN)", label)
+        return self._submit_web_contact(text_blob, addr, durl, name, published_at, "Rao vặt cá nhân (RongBay ĐN)", label)
+
+    def _process_oto_detail_url(self, durl: str, label: str = "") -> int:
+        resp = self.client.get(durl)
+        if resp.status_code != 200:
+            return 0
+        name, addr, desc, raw_phones, published_at = parse_oto_detail(resp.text)
+        if not raw_phones:
+            return 0
+        if has_other_city_signal(addr) and "đà nẵng" not in addr.lower():
+            return 0
+        clean_desc = desc
+        for ex in OTO_EXCLUDED_PHONES:
+            clean_desc = clean_desc.replace(ex, "")
+        phone_line = f"\nLiên hệ {name}: " + " / ".join(raw_phones)
+        text_blob = f"Đà Nẵng\n{clean_desc}\nĐịa chỉ: {addr}{phone_line}"
+        return self._submit_web_contact(text_blob, addr, durl, name, published_at, "Xe cá nhân ĐN (Oto.com.vn)", label)
 
     def _process_tromoi_detail_url(self, durl: str, label: str = "") -> int:
         resp = self.client.get(durl)
@@ -627,6 +717,12 @@ class WebAndOSMPhoneCrawler:
             return root_url
         if page_mode == "trang_path":
             return f"{root_url.rstrip('/')}/trang-{page}"
+        if page_mode == "p_path":
+            return f"{root_url.rstrip('/')}/p{page}"
+        if page_mode == "rongbay_trang":
+            if root_url.endswith(".html"):
+                return f"{root_url[:-5]}-trang{page}.html"
+            return f"{root_url.rstrip('/')}-trang{page}.html"
         sep = "&" if "?" in root_url else "?"
         return f"{root_url}{sep}page={page}"
 
@@ -639,7 +735,8 @@ class WebAndOSMPhoneCrawler:
         session_start: float,
         rel_prefix: str = "",
         max_fresh_per_root: int = 25,
-        max_pages_per_root: int = 10,
+        max_pages_per_root: int = 6,
+        max_skip_pages: int = 30,
         page_mode: str = "query",
     ) -> int:
         added_total = 0
@@ -656,7 +753,8 @@ class WebAndOSMPhoneCrawler:
 
             empty_streak = 0
             fetched_for_root = 0
-            pages_scanned = 0
+            active_pages_scanned = 0
+            skipped_pages = 0
             next_page = cursor_page
 
             while not is_scan_budget_exhausted(session_start):
@@ -664,26 +762,47 @@ class WebAndOSMPhoneCrawler:
                     page = pages_to_visit.pop(0)
                     is_recheck_p1 = True
                 else:
-                    if fetched_for_root >= max_fresh_per_root or pages_scanned >= max_pages_per_root:
-                        self._root_page_cursor[root] = next_page
-                        self._save_cursors()
+                    if (
+                        fetched_for_root >= max_fresh_per_root
+                        or active_pages_scanned >= max_pages_per_root
+                        or skipped_pages >= max_skip_pages
+                    ):
+                        self._set_cursor(root, next_page)
                         break
                     page = next_page
                     next_page += 1
-                    pages_scanned += 1
                     is_recheck_p1 = False
 
                 page_url = self._page_url(root, page, page_mode=page_mode)
                 print(f"\n🌐 [{portal_tag}] Trang {page}: {page_url}")
                 try:
                     resp = self.client.get(page_url)
-                    if resp.status_code != 200 or not resp.text:
+                    if resp.status_code in (404, 410):
                         if not is_recheck_p1:
-                            self._root_page_cursor[root] = 1
-                            self._save_cursors()
+                            print(f"  🔁 [{portal_tag}] Hết trang (HTTP {resp.status_code}) — quay lại trang 1 ở vòng sau.")
+                            self._set_cursor(root, 1)
                             break
                         continue
+                    if resp.status_code != 200 or not resp.text:
+                        print(f"  ⚠️ [{portal_tag}] HTTP {resp.status_code} tại trang {page} — giữ nguyên vị trí trang, chuyển nguồn khác.")
+                        if not is_recheck_p1:
+                            self._set_cursor(root, page)
+                            break
+                        continue
+
                     raw_found = re.findall(link_regex, resp.text)
+                    if not raw_found:
+                        if is_recheck_p1:
+                            continue
+                        empty_streak += 1
+                        if empty_streak >= 3:
+                            print(f"  🔁 [{portal_tag}] Hết tin ({empty_streak} trang trống liên tiếp) — quay lại trang 1.")
+                            self._set_cursor(root, 1)
+                            break
+                        time.sleep(0.3)
+                        continue
+
+                    empty_streak = 0
                     new_on_page = []
                     for item in raw_found:
                         full = f"{rel_prefix}{item}" if rel_prefix and item.startswith("/") else item
@@ -692,17 +811,13 @@ class WebAndOSMPhoneCrawler:
                             new_on_page.append(full)
 
                     if not new_on_page:
-                        if is_recheck_p1:
-                            continue
-                        empty_streak += 1
-                        if empty_streak >= 2:
-                            self._root_page_cursor[root] = 1
-                            self._save_cursors()
-                            break
-                        time.sleep(0.35)
+                        if not is_recheck_p1:
+                            skipped_pages += 1
+                            self._set_cursor(root, next_page)
+                            print(f"  ⏩ Toàn bộ {len(raw_found)} link đã gặp trong phiên — lướt nhanh sang trang {next_page}")
+                            time.sleep(0.15)
                         continue
 
-                    empty_streak = 0
                     known_urls = database.get_known_urls(new_on_page)
                     is_newest_feed_p1 = (page == 1 and is_newest_root)
                     if is_newest_feed_p1:
@@ -711,6 +826,17 @@ class WebAndOSMPhoneCrawler:
                         ]
                     else:
                         fresh_links = [d for d in new_on_page if d[:512] not in known_urls]
+
+                    if not fresh_links:
+                        if not is_recheck_p1:
+                            skipped_pages += 1
+                            self._set_cursor(root, next_page)
+                            print(f"  ⏩ Đã có toàn bộ {len(new_on_page)} tin trong DB — lướt nhanh sang trang {next_page}")
+                            time.sleep(0.15)
+                        continue
+
+                    if not is_recheck_p1:
+                        active_pages_scanned += 1
                     print(f"  📋 Tìm thấy {len(new_on_page)} tin ({len(fresh_links)} tin mới kiểm tra)")
 
                     for idx, durl in enumerate(fresh_links, 1):
@@ -723,107 +849,63 @@ class WebAndOSMPhoneCrawler:
                         except Exception as e:
                             print(f"  ⚠️ Lỗi tin {durl}: {e}")
 
-                    self._root_page_cursor[root] = next_page
-                    self._save_cursors()
-                    time.sleep(0.3)
+                    if not is_recheck_p1:
+                        self._set_cursor(root, next_page)
+                    time.sleep(0.25)
                 except Exception as e:
                     print(f"  ⚠️ Lỗi tải {page_url}: {e}")
                     if not is_recheck_p1:
-                        self._root_page_cursor[root] = page
-                        self._save_cursors()
+                        self._set_cursor(root, page)
                         break
 
         return added_total
 
-    def quet_danang_wp_directories(self, session_start: float = 0.0, pages_per_site: int = 2) -> int:
-        """Quét danh bạ đa ngành Đà Nẵng (thẩm mỹ, nail, spa, xe ghép, nội thất, ẩm thực, khách sạn... trừ Nha khoa)."""
-        wp_sites = [
-            ("TOP10DN", "https://top10danang.com"),
-            ("TOPLISTDN", "https://toplistdanang.com"),
-            ("TOPDNAZ", "https://topdanangaz.com"),
-        ]
-        added_total = 0
+    def quet_rongbay_list(self, list_urls: List[str], session_start: float = 0.0) -> int:
+        roots = self._extract_portal_roots(
+            list_urls,
+            "rongbay.com",
+            [
+                "https://rongbay.com/Da-Nang/Mua-ban-nha-dat-c15.html",
+                "https://rongbay.com/Da-Nang/Thue-va-cho-thue-nha-c272.html",
+                "https://rongbay.com/Da-Nang/Noi-that-Ngoai-that-c291.html",
+                "https://rongbay.com/Da-Nang/O-to-c19.html",
+                "https://rongbay.com/Da-Nang/Xe-may-Xe-dap-c20.html",
+                "https://rongbay.com/Da-Nang/Dien-tu-Ky-thuat-so-c279.html",
+                "https://rongbay.com/Da-Nang/May-tinh-Laptop-c1.html",
+            ],
+        )
+        return self._scan_portal_unlimited(
+            roots=roots,
+            portal_tag="RONGBAY",
+            link_regex=r"https://rongbay\.com/Da-Nang/[^\"'<> ]+-raovat-\d+\.html",
+            process_fn=self._process_rongbay_detail_url,
+            session_start=session_start,
+            max_fresh_per_root=20,
+            max_pages_per_root=5,
+            max_skip_pages=30,
+            page_mode="rongbay_trang",
+        )
 
-        for tag, base in wp_sites:
-            if is_scan_budget_exhausted(session_start):
-                break
-            cursor_key = f"wp:{base}"
-            page = max(1, int(self._root_page_cursor.get(cursor_key, 1)))
-
-            for _ in range(pages_per_site):
-                if is_scan_budget_exhausted(session_start):
-                    break
-                api_url = f"{base}/wp-json/wp/v2/posts?per_page=12&page={page}"
-                print(f"\n🌐 [{tag}] Danh bạ đa ngành trang {page}: {api_url}")
-                try:
-                    resp = self.client.get(api_url)
-                    if resp.status_code != 200 or not resp.text or not resp.text.strip().startswith("["):
-                        self._root_page_cursor[cursor_key] = 1
-                        self._save_cursors()
-                        break
-                    posts = json.loads(resp.text)
-                    if not posts:
-                        self._root_page_cursor[cursor_key] = 1
-                        self._save_cursors()
-                        break
-
-                    check_urls = []
-                    for p in posts:
-                        link = (p.get("link") or "").strip()
-                        if link:
-                            check_urls.append(link)
-                            check_urls.append(f"{link}#s1")
-                    known_urls = database.get_known_urls(check_urls)
-
-                    for p in posts:
-                        if is_scan_budget_exhausted(session_start):
-                            break
-                        link = (p.get("link") or "").strip()
-                        if not link or link[:512] in known_urls or f"{link}#s1"[:512] in known_urls:
-                            continue
-                        raw_title = (p.get("title") or {}).get("rendered", "")
-                        title = clean_unicode_text(BeautifulSoup(raw_title, "html.parser").get_text(" ", strip=True))
-                        if is_dental_contact(title, "", "", link):
-                            continue
-
-                        content_html = (p.get("content") or {}).get("rendered", "")
-                        if not content_html:
-                            continue
-                        pub_date = parse_phongtro123_datetime(p.get("date") or "")
-                        sections = _split_wp_sections(content_html)
-                        sec_submitted = 0
-                        for sec_idx, (heading, sec_text) in enumerate(sections, 1):
-                            if is_scan_budget_exhausted(session_start):
-                                break
-                            if not PHONE_RE.search(sec_text):
-                                continue
-                            if is_dental_contact(f"{title}\n{heading}\n{sec_text}", sec_text, heading, link):
-                                continue
-                            sec_url = f"{link}#s{sec_idx}"
-                            contact_label = heading or _clean_section_heading(title) or title[:50]
-                            text_blob = f"Đà Nẵng\n{title}\n{contact_label}\n{sec_text[:900]}"
-                            added_total += self._submit_web_contact(
-                                text_blob=text_blob,
-                                addr=f"{contact_label} - Đà Nẵng" if contact_label else title[:95],
-                                durl=sec_url,
-                                name=contact_label,
-                                published_at=pub_date or FALLBACK_OLD_TS,
-                                source_label=f"Đa ngành ĐN ({tag})",
-                                label=f"[{tag} p{page}]",
-                            )
-                            sec_submitted += 1
-                            if sec_submitted >= 20:
-                                break
-
-                    page += 1
-                    self._root_page_cursor[cursor_key] = page
-                    self._save_cursors()
-                    time.sleep(0.35)
-                except Exception as e:
-                    print(f"  ⚠️ Lỗi tải {api_url}: {e}")
-                    break
-
-        return added_total
+    def quet_oto_list(self, list_urls: List[str], session_start: float = 0.0) -> int:
+        roots = self._extract_portal_roots(
+            list_urls,
+            "oto.com.vn",
+            [
+                "https://oto.com.vn/mua-ban-xe-da-nang",
+            ],
+        )
+        return self._scan_portal_unlimited(
+            roots=roots,
+            portal_tag="OTO-DN",
+            link_regex=r'href=["\'](/mua-ban-xe-[^"\']+-da-nang/[^"\']+-aidxc\d+)["\']',
+            process_fn=self._process_oto_detail_url,
+            session_start=session_start,
+            rel_prefix="https://oto.com.vn",
+            max_fresh_per_root=20,
+            max_pages_per_root=5,
+            max_skip_pages=20,
+            page_mode="p_path",
+        )
 
     def quet_bds123_list(self, list_urls: List[str], session_start: float = 0.0) -> int:
         roots = self._extract_portal_roots(
@@ -846,6 +928,7 @@ class WebAndOSMPhoneCrawler:
             rel_prefix="https://bds123.vn",
             max_fresh_per_root=20,
             max_pages_per_root=6,
+            max_skip_pages=30,
         )
 
     def quet_guland_list(self, list_urls: List[str], session_start: float = 0.0) -> int:
@@ -861,6 +944,12 @@ class WebAndOSMPhoneCrawler:
                 "https://guland.vn/mua-ban-bat-dong-san-quan-lien-chieu-da-nang",
                 "https://guland.vn/mua-ban-bat-dong-san-quan-ngu-hanh-son-da-nang",
                 "https://guland.vn/mua-ban-bat-dong-san-quan-cam-le-da-nang",
+                "https://guland.vn/cho-thue-bat-dong-san-quan-hai-chau-da-nang",
+                "https://guland.vn/cho-thue-bat-dong-san-quan-son-tra-da-nang",
+                "https://guland.vn/cho-thue-bat-dong-san-quan-thanh-khe-da-nang",
+                "https://guland.vn/cho-thue-bat-dong-san-quan-lien-chieu-da-nang",
+                "https://guland.vn/cho-thue-bat-dong-san-quan-ngu-hanh-son-da-nang",
+                "https://guland.vn/cho-thue-bat-dong-san-quan-cam-le-da-nang",
             ],
         )
         added_total = 0
@@ -868,24 +957,33 @@ class WebAndOSMPhoneCrawler:
             if is_scan_budget_exhausted(session_start):
                 break
             page = max(1, int(self._root_page_cursor.get(root, 1)))
-            for _ in range(3):
-                if is_scan_budget_exhausted(session_start):
-                    break
+            active_pages = 0
+            skipped_pages = 0
+            empty_streak = 0
+            while not is_scan_budget_exhausted(session_start) and active_pages < 5 and skipped_pages < 25:
                 page_url = self._page_url(root, page)
                 print(f"\n🌐 [GULAND BĐS] Trang {page}: {page_url}")
                 try:
                     resp = self.client.get(page_url)
+                    if resp.status_code in (404, 410):
+                        self._set_cursor(root, 1)
+                        break
                     if resp.status_code != 200 or not resp.text:
-                        self._root_page_cursor[root] = 1
-                        self._save_cursors()
+                        print(f"  ⚠️ [GULAND] HTTP {resp.status_code} tại trang {page} — giữ nguyên vị trí trang.")
+                        self._set_cursor(root, page)
                         break
                     soup = BeautifulSoup(resp.text, "html.parser")
                     cards = soup.select("a.call-post[data-phone]")
                     if not cards:
-                        self._root_page_cursor[root] = 1
-                        self._save_cursors()
-                        break
+                        empty_streak += 1
+                        if empty_streak >= 3:
+                            self._set_cursor(root, 1)
+                            break
+                        page += 1
+                        time.sleep(0.25)
+                        continue
 
+                    empty_streak = 0
                     seen_local = set()
                     candidates = []
                     for a in cards:
@@ -903,6 +1001,16 @@ class WebAndOSMPhoneCrawler:
 
                     known_urls = database.get_known_urls([c[0] for c in candidates])
                     fresh = [c for c in candidates if c[0][:512] not in known_urls]
+
+                    if not fresh:
+                        skipped_pages += 1
+                        page += 1
+                        self._set_cursor(root, page)
+                        print(f"  ⏩ Đã có toàn bộ {len(candidates)} liên hệ trong DB — lướt nhanh sang trang {page}")
+                        time.sleep(0.15)
+                        continue
+
+                    active_pages += 1
                     print(f"  📋 Tìm thấy {len(candidates)} liên hệ BĐS ({len(fresh)} mới)")
 
                     for idx, (durl, name, raw_phone) in enumerate(fresh, 1):
@@ -922,11 +1030,11 @@ class WebAndOSMPhoneCrawler:
                         )
 
                     page += 1
-                    self._root_page_cursor[root] = page
-                    self._save_cursors()
-                    time.sleep(0.35)
+                    self._set_cursor(root, page)
+                    time.sleep(0.25)
                 except Exception as e:
                     print(f"  ⚠️ Lỗi tải {page_url}: {e}")
+                    self._set_cursor(root, page)
                     break
         return added_total
 
@@ -946,25 +1054,10 @@ class WebAndOSMPhoneCrawler:
             process_fn=self._process_alonhadat_detail_url,
             session_start=session_start,
             rel_prefix="https://alonhadat.com.vn",
-            max_fresh_per_root=20,
-            max_pages_per_root=6,
-            page_mode="trang_path",
-        )
-
-    def quet_vieclamdanang_list(self, list_urls: List[str], session_start: float = 0.0) -> int:
-        roots = self._extract_portal_roots(
-            list_urls,
-            "vieclamdanang.vn",
-            ["https://vieclamdanang.vn/viec-lam"],
-        )
-        return self._scan_portal_unlimited(
-            roots=roots,
-            portal_tag="VIECLAMDN",
-            link_regex=r"https://vieclamdanang\.vn/viec-lam/[^\"'<> ]+-\d+\.html",
-            process_fn=self._process_vieclamdanang_detail_url,
-            session_start=session_start,
             max_fresh_per_root=25,
             max_pages_per_root=6,
+            max_skip_pages=30,
+            page_mode="trang_path",
         )
 
     def quet_phongtro123_list(self, list_urls: List[str], session_start: float = 0.0) -> int:
@@ -991,6 +1084,7 @@ class WebAndOSMPhoneCrawler:
             session_start=session_start,
             max_fresh_per_root=20,
             max_pages_per_root=6,
+            max_skip_pages=30,
         )
 
     def quet_tromoi_list(self, list_urls: List[str], session_start: float = 0.0) -> int:
@@ -1016,6 +1110,7 @@ class WebAndOSMPhoneCrawler:
             session_start=session_start,
             max_fresh_per_root=20,
             max_pages_per_root=6,
+            max_skip_pages=30,
         )
 
     def quet_thuephongtro_list(self, list_urls: List[str], session_start: float = 0.0) -> int:
@@ -1037,6 +1132,7 @@ class WebAndOSMPhoneCrawler:
             rel_prefix="https://thuephongtro.com",
             max_fresh_per_root=20,
             max_pages_per_root=6,
+            max_skip_pages=30,
         )
 
     def quet_osm_danang(self) -> int:
@@ -1065,24 +1161,32 @@ class WebAndOSMPhoneCrawler:
         random.shuffle(out)
         return out
 
-    def quet_web_dorks(self, dorks: List[str], session_start: float = 0.0, max_dorks_per_pass: int = 20) -> int:
+    def quet_web_dorks(self, dorks: List[str], session_start: float = 0.0, max_dorks_per_pass: int = 6) -> int:
         if not HAS_DDGS or not dorks:
             return 0
         added_total = 0
         seen_urls = set()
+        ddgs_empty_streak = 0
         for dork in self._build_extended_web_dorks(dorks)[:max_dorks_per_pass]:
-            if is_scan_budget_exhausted(session_start):
+            if is_scan_budget_exhausted(session_start) or ddgs_empty_streak >= 3:
                 break
             print(f"\n🔍 [TÌM NHU CẦU CÁ NHÂN ĐN] {dork}")
             try:
-                with DDGS(timeout=10, verify=False) as ddgs:
-                    for backend in ("google", "yandex", "bing"):
-                        if is_scan_budget_exhausted(session_start):
+                with DDGS(timeout=6, verify=False) as ddgs:
+                    for backend in ("google", "bing", "yandex"):
+                        if is_scan_budget_exhausted(session_start) or ddgs_empty_streak >= 3:
                             break
                         try:
                             hits = list(ddgs.text(dork, backend=backend, region="vn-vi", max_results=20))
                         except Exception:
                             hits = []
+                        if not hits:
+                            ddgs_empty_streak += 1
+                            if ddgs_empty_streak >= 3:
+                                print("  ⏸️ Search engine đang bị giới hạn/timeout — tạm bỏ qua DDGS vòng này để quay lại cào web trực tiếp.")
+                                break
+                            continue
+                        ddgs_empty_streak = 0
                         for r in hits:
                             if is_scan_budget_exhausted(session_start):
                                 break
@@ -1090,6 +1194,18 @@ class WebAndOSMPhoneCrawler:
                             if not href or href in seen_urls or is_company_contact(r.get("title", ""), r.get("body", ""), "", href):
                                 continue
                             seen_urls.add(href)
+                            if re.search(r"rongbay\.com/Da-Nang/.*-raovat-\d+\.html", href):
+                                try:
+                                    added_total += self._process_rongbay_detail_url(href, "[DDGS]")
+                                except Exception:
+                                    pass
+                                continue
+                            if re.search(r"oto\.com\.vn/mua-ban-xe-.*-da-nang/.*-aidxc\d+", href):
+                                try:
+                                    added_total += self._process_oto_detail_url(href, "[DDGS]")
+                                except Exception:
+                                    pass
+                                continue
                             if re.search(r"bds123\.vn/.*-pr\d+\.html", href):
                                 try:
                                     added_total += self._process_bds123_detail_url(href, "[DDGS]")
@@ -1144,8 +1260,9 @@ class WebAndOSMPhoneCrawler:
                             if added > 0:
                                 nums = ", ".join(x["phone"] for x in phones)
                                 print(f"  ✅ +{added} SĐT ({nums}) | {href[:65]}")
-                time.sleep(0.8)
+                time.sleep(0.5)
             except Exception as e:
+                ddgs_empty_streak += 1
                 print(f"  ⚠️ Lỗi search '{dork}': {e}")
         return added_total
 
@@ -1164,27 +1281,32 @@ class WebAndOSMPhoneCrawler:
             web_dorks = sources.get("web_dorks") or config.DEFAULT_WEB_DORKS
 
             tong_moi = 0
-            # 1. Bất động sản cá nhân / chính chủ Đà Nẵng (Alonhadat, Guland, BDS123)
-            tong_moi += self.quet_alonhadat_list(web_urls, session_start=session_start)
+            # 1. Rao vặt đa ngành & xe cá nhân Đà Nẵng (RongBay ĐN, Oto.com.vn ĐN)
+            tong_moi += self.quet_rongbay_list(web_urls, session_start=session_start)
+            if not is_scan_budget_exhausted(session_start):
+                tong_moi += self.quet_oto_list(web_urls, session_start=session_start)
+            # 2. Bất động sản cá nhân / chính chủ Đà Nẵng (Alonhadat, Guland, BDS123)
+            if not is_scan_budget_exhausted(session_start):
+                tong_moi += self.quet_alonhadat_list(web_urls, session_start=session_start)
             if not is_scan_budget_exhausted(session_start):
                 tong_moi += self.quet_guland_list(web_urls, session_start=session_start)
             if not is_scan_budget_exhausted(session_start):
                 tong_moi += self.quet_bds123_list(web_urls, session_start=session_start)
-            # 2. Phòng trọ & nhà thuê chính chủ Đà Nẵng
+            # 3. Phòng trọ & nhà thuê chính chủ Đà Nẵng
             if not is_scan_budget_exhausted(session_start):
                 tong_moi += self.quet_tromoi_list(web_urls, session_start=session_start)
             if not is_scan_budget_exhausted(session_start):
                 tong_moi += self.quet_thuephongtro_list(web_urls, session_start=session_start)
             if not is_scan_budget_exhausted(session_start):
                 tong_moi += self.quet_phongtro123_list(web_urls, session_start=session_start)
-            # 3. Tìm kiếm bài nhu cầu cá nhân (xe ghép, spa/nail nhu cầu, thanh lý, chính chủ...)
+            # 4. Tìm kiếm bài nhu cầu cá nhân (có cầu dao ngắt nhanh nếu search engine bị giới hạn)
             if sources.get("enable_ddgs_search", True) and not is_scan_budget_exhausted(session_start):
-                tong_moi += self.quet_web_dorks(web_dorks, session_start=session_start, max_dorks_per_pass=20)
+                tong_moi += self.quet_web_dorks(web_dorks, session_start=session_start, max_dorks_per_pass=6)
 
             print(f"\n🔄 Xong vòng Web cá nhân #{pass_idx} (+{tong_moi} SĐT mới). Kiểm tra thời gian quét còn lại...")
             if is_scan_budget_exhausted(session_start):
                 break
-            time.sleep(8)
+            time.sleep(5)
 
         print("\n⏱️ Đã hết thời gian quét cấu hình — Bot Web dừng phiên.")
         while is_scan_budget_exhausted(session_start):

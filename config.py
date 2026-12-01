@@ -139,6 +139,16 @@ DEFAULT_THREADS_QUERIES = [
 ]
 
 DEFAULT_WEB_URLS = [
+    # Rao vặt cá nhân đa ngành Đà Nẵng (Nhà đất, cho thuê, nội thất, ô tô, xe máy, điện tử)
+    "https://rongbay.com/Da-Nang/Mua-ban-nha-dat-c15.html",
+    "https://rongbay.com/Da-Nang/Thue-va-cho-thue-nha-c272.html",
+    "https://rongbay.com/Da-Nang/Noi-that-Ngoai-that-c291.html",
+    "https://rongbay.com/Da-Nang/O-to-c19.html",
+    "https://rongbay.com/Da-Nang/Xe-may-Xe-dap-c20.html",
+    "https://rongbay.com/Da-Nang/Dien-tu-Ky-thuat-so-c279.html",
+    "https://rongbay.com/Da-Nang/May-tinh-Laptop-c1.html",
+    # Mua bán xe cá nhân Đà Nẵng
+    "https://oto.com.vn/mua-ban-xe-da-nang",
     # Bất động sản cá nhân / chính chủ Đà Nẵng
     "https://alonhadat.com.vn/can-ban-nha-dat/da-nang",
     "https://alonhadat.com.vn/cho-thue-nha-dat/da-nang",

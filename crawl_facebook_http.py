@@ -335,26 +335,35 @@ class FacebookPublicPhoneCrawler:
         already_scanned_slugs: set,
         limit_per_dork: int = 25,
         session_start: float = 0.0,
+        max_dorks_per_pass: int = 8,
     ) -> Tuple[int, int]:
         if not HAS_DDGS or not dorks:
             return 0, 0
         new_phones_total = 0
         matched_posts = 0
         seen_urls = set()
+        ddgs_empty_streak = 0
 
-        for dork in self._build_extended_fb_dorks(dorks):
-            if is_scan_budget_exhausted(session_start):
+        for dork in self._build_extended_fb_dorks(dorks)[:max_dorks_per_pass]:
+            if is_scan_budget_exhausted(session_start) or ddgs_empty_streak >= 3:
                 break
             print(f"\n🔍 [SEARCH FB NHU CẦU CÁ NHÂN] {dork}")
             try:
-                with DDGS(timeout=10, verify=False) as ddgs:
-                    for backend in ("google", "yandex", "bing"):
-                        if is_scan_budget_exhausted(session_start):
+                with DDGS(timeout=6, verify=False) as ddgs:
+                    for backend in ("google", "bing", "yandex"):
+                        if is_scan_budget_exhausted(session_start) or ddgs_empty_streak >= 3:
                             break
                         try:
                             results = list(ddgs.text(dork, backend=backend, region="vn-vi", max_results=limit_per_dork))
                         except Exception:
                             results = []
+                        if not results:
+                            ddgs_empty_streak += 1
+                            if ddgs_empty_streak >= 3:
+                                print("  ⏸️ Search engine đang bị giới hạn/timeout — tạm bỏ qua DDGS vòng này.")
+                                break
+                            continue
+                        ddgs_empty_streak = 0
                         for r in results:
                             if is_scan_budget_exhausted(session_start):
                                 break
@@ -392,8 +401,9 @@ class FacebookPublicPhoneCrawler:
                             if added > 0:
                                 nums = ", ".join(x["phone"] for x in phones)
                                 print(f"  ✅ +{added} SĐT mới ({nums}) | {href}")
-                time.sleep(1.0)
+                time.sleep(0.8)
             except Exception as e:
+                ddgs_empty_streak += 1
                 print(f"  ⚠️ Lỗi search '{dork}': {e}")
 
         return new_phones_total, matched_posts

@@ -159,7 +159,8 @@ SHOP_AUTHOR_RE = re.compile(
     r"\btnhh\b|\bviệt\s*nam\b|\bvietnam\b|\bgroup\b|\bcenter\b|\btrung\s*tâm\b|\bcửa\s*hàng\b|"
     r"\btiệm\s|\bquán\s|\bbếp\s|\bcoffee\b|\bcafe\b|\bhotel\b|\bresort\b|\bcộng\s*đồng\b|"
     r"\bsàn\s|\btập\s*đoàn\b|\bdoanh\s*nghiệp\b|\bdịch\s*vụ\b|\bxưởng\s|\bphòng\s*khám\b|"
-    r"\bthông\s*tin\s*liên\s*hệ\b|\btham\s*gia\s*từ\b)",
+    r"\bauto\b|\bshowroom\b|\bgara\b|\bgarage\b|\bô\s*tô\b|\bo\s*to\b|\bxe\s*hơi\b|\bcars?\b|"
+    r"\bmotors?\b|\bđại\s*lý\b|\bchợ\s*xe\b|\bthông\s*tin\s*liên\s*hệ\b|\btham\s*gia\s*từ\b)",
     flags=re.IGNORECASE,
 )
 

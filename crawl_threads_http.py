@@ -154,6 +154,7 @@ class ThreadsPublicPhoneCrawler:
             tong_sdt_moi = 0
             tong_bai_match = 0
             seen_urls = set()
+            ddgs_empty_streak = 0
 
             for q in self._build_extended_queries(queries):
                 if is_scan_budget_exhausted(session_start):
@@ -207,16 +208,23 @@ class ThreadsPublicPhoneCrawler:
                     except Exception as e:
                         print(f"  ⚠️ Lỗi Threads '{q_clean}': {e}")
 
-                if HAS_DDGS and not is_scan_budget_exhausted(session_start):
+                if HAS_DDGS and ddgs_empty_streak < 3 and not is_scan_budget_exhausted(session_start):
                     try:
-                        with DDGS(timeout=10, verify=False) as ddgs:
-                            for backend in ("google", "yandex", "bing"):
-                                if is_scan_budget_exhausted(session_start):
+                        with DDGS(timeout=6, verify=False) as ddgs:
+                            for backend in ("google", "bing"):
+                                if is_scan_budget_exhausted(session_start) or ddgs_empty_streak >= 3:
                                     break
                                 try:
                                     hits = list(ddgs.text(f'site:threads.com "{q_clean}" -nha-khoa', backend=backend, region="vn-vi", max_results=20))
                                 except Exception:
                                     hits = []
+                                if not hits:
+                                    ddgs_empty_streak += 1
+                                    if ddgs_empty_streak >= 3:
+                                        print("  ⏸️ Search engine đang bị giới hạn — tạm tắt DDGS cho phần còn lại của vòng Threads.")
+                                        break
+                                    continue
+                                ddgs_empty_streak = 0
                                 for r in hits:
                                     if is_scan_budget_exhausted(session_start):
                                         break
@@ -244,7 +252,7 @@ class ThreadsPublicPhoneCrawler:
                                         nums = ", ".join(x["phone"] for x in phones)
                                         print(f"  ✅ +{added} SĐT mới ({nums}) | {href}")
                     except Exception:
-                        pass
+                        ddgs_empty_streak += 1
 
             print(f"\n🔄 Xong vòng Threads #{pass_idx} ({tong_sdt_moi} SĐT mới / {tong_bai_match} bài).")
             if is_scan_budget_exhausted(session_start):

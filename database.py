@@ -198,6 +198,15 @@ def init_db() -> None:
                 ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
                 """
             )
+            db.execute(
+                """
+                CREATE TABLE IF NOT EXISTS crawler_meta (
+                    meta_key VARCHAR(255) PRIMARY KEY,
+                    meta_value TEXT NOT NULL,
+                    updated_at VARCHAR(64) NOT NULL
+                ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
+                """
+            )
         return
 
     with get_db() as db:
@@ -234,6 +243,15 @@ def init_db() -> None:
                 published_at TEXT DEFAULT '',
                 exported_at TEXT DEFAULT '',
                 created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+        db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS crawler_meta (
+                meta_key TEXT PRIMARY KEY,
+                meta_value TEXT NOT NULL,
                 updated_at TEXT NOT NULL
             )
             """
@@ -516,3 +534,83 @@ def cleanup_unexported_directory_noise() -> int:
             return int(cur.rowcount)
     except Exception:
         return 0
+
+
+def _ensure_crawler_meta_table(db) -> None:
+    if _use_mysql():
+        db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS crawler_meta (
+                meta_key VARCHAR(255) PRIMARY KEY,
+                meta_value TEXT NOT NULL,
+                updated_at VARCHAR(64) NOT NULL
+            ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
+            """
+        )
+    else:
+        db.execute(
+            """
+            CREATE TABLE IF NOT EXISTS crawler_meta (
+                meta_key TEXT PRIMARY KEY,
+                meta_value TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+            )
+            """
+        )
+
+
+def get_web_cursors() -> Dict[str, int]:
+    """Đọc vị trí trang (page cursor) của Bot Web lưu bền vững trong DB (TiDB/SQLite)."""
+    cursors: Dict[str, int] = {}
+    prefix = "web_cursor:"
+    try:
+        with get_db() as db:
+            _ensure_crawler_meta_table(db)
+            rows = db.execute(
+                "SELECT meta_key, meta_value FROM crawler_meta WHERE meta_key LIKE ?",
+                (f"{prefix}%",),
+            ).fetchall()
+            for r in rows:
+                k = (r["meta_key"] or "")[len(prefix):]
+                try:
+                    val = max(1, int(str(r["meta_value"]).strip()))
+                except Exception:
+                    continue
+                if k:
+                    cursors[k] = val
+    except Exception:
+        pass
+    return cursors
+
+
+def set_web_cursor(root: str, page: int) -> None:
+    """Lưu vị trí trang (page cursor) của một nguồn Web vào DB để không mất khi Render restart."""
+    clean_root = _clip(root, 230)
+    if not clean_root:
+        return
+    key = f"web_cursor:{clean_root}"
+    val = str(max(1, int(page)))
+    ts = now_vn_iso()
+    try:
+        with get_db() as db:
+            _ensure_crawler_meta_table(db)
+            if _use_mysql():
+                db.execute(
+                    """
+                    INSERT INTO crawler_meta (meta_key, meta_value, updated_at)
+                    VALUES (?, ?, ?)
+                    ON DUPLICATE KEY UPDATE meta_value = VALUES(meta_value), updated_at = VALUES(updated_at)
+                    """,
+                    (key, val, ts),
+                )
+            else:
+                db.execute(
+                    """
+                    INSERT INTO crawler_meta (meta_key, meta_value, updated_at)
+                    VALUES (?, ?, ?)
+                    ON CONFLICT(meta_key) DO UPDATE SET meta_value = excluded.meta_value, updated_at = excluded.updated_at
+                    """,
+                    (key, val, ts),
+                )
+    except Exception:
+        pass
