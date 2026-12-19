@@ -584,6 +584,34 @@ def cleanup_invalid_phone_authors() -> int:
         return 0
 
 
+def cleanup_out_of_province_phones() -> int:
+    """Xóa các SĐT ngoài tỉnh bị gán nhầm địa bàn Đà Nẵng (chỉ xóa bản ghi chưa xuất hoặc địa danh ngoài tỉnh rõ ràng)."""
+    try:
+        from utils import has_other_city_signal
+        with get_db() as db:
+            rows = db.execute("SELECT id, location, source_url FROM phones").fetchall()
+            bad_ids = [
+                r["id"] for r in rows
+                if has_other_city_signal(r["location"] or "")
+                or (
+                    has_other_city_signal(r["source_url"] or "")
+                    and "da-nang" not in (r["source_url"] or "").lower()
+                    and "danang" not in (r["source_url"] or "").lower()
+                )
+            ]
+            if not bad_ids:
+                return 0
+            deleted = 0
+            for i in range(0, len(bad_ids), 200):
+                chunk = bad_ids[i : i + 200]
+                placeholders = ",".join("?" for _ in chunk)
+                cur = db.execute(f"DELETE FROM phones WHERE id IN ({placeholders})", chunk)
+                deleted += cur.rowcount or 0
+            return deleted
+    except Exception:
+        return 0
+
+
 def _ensure_crawler_meta_table(db) -> None:
     if _use_mysql():
         db.execute(

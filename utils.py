@@ -53,10 +53,20 @@ DISTRICT_RULES = [
 ]
 
 OTHER_CITY_KEYWORDS = [
-    "hà nội", "ha noi", "tp.hcm", "tp hcm", "tphcm", "hồ chí minh", "ho chi minh",
+    "hà nội", "ha noi", "hanoi", "tp.hcm", "tp hcm", "tphcm", "hồ chí minh", "ho chi minh",
     "sài gòn", "sai gon", "saigon", "hải phòng", "hai phong", "cần thơ", "can tho",
-    "bình dương", "binh duong", "đồng nai", "dong nai", "nha trang", "khánh hòa",
-    "thừa thiên huế", "tp huế", "quảng nam", "hội an", "tam kỳ", "quy nhơn", "vũng tàu", "đà lạt",
+    "bình dương", "binh duong", "đồng nai", "dong nai", "biên hòa", "bien hoa",
+    "nha trang", "khánh hòa", "khanh hoa", "thừa thiên huế", "tp huế", "tp. huế",
+    "quảng nam", "quang nam", "hội an", "hoi an", "tam kỳ", "tam ky", "điện bàn", "đại lộc", "duy xuyên", "núi thành",
+    "quy nhơn", "bình định", "vũng tàu", "bà rịa", "bàu lâm", "bình châu", "xuyên mộc",
+    "đà lạt", "lâm đồng", "bảo lộc", "nghệ an", "tp vinh", "thanh hóa", "thanh hoa",
+    "bắc ninh", "bắc giang", "hưng yên", "hải dương", "thái nguyên", "nam định", "ninh bình",
+    "phú thọ", "vĩnh phúc", "quảng ninh", "hạ long", "hà nam", "thái bình", "lào cai", "sơn la",
+    "quảng bình", "đồng hới", "quảng trị", "đông hà", "quảng ngãi", "phú yên", "tuy hòa",
+    "gia lai", "pleiku", "đắk lắk", "buôn ma thuột", "kon tum", "đắk nông",
+    "ninh thuận", "phan rang", "phan thiết", "tây ninh", "long an", "tân an",
+    "tiền giang", "mỹ tho", "bến tre", "vĩnh long", "đồng tháp", "cao lãnh",
+    "an giang", "long xuyên", "kiên giang", "rạch giá", "phú quốc", "cà mau", "bạc liêu", "sóc trăng", "hậu giang", "trà vinh",
 ]
 
 ACTIVE_ALIASES = ["active", "1", "true", "hoat dong", "hoạt động", "2c", "online", "đang hoạt động", "công khai"]
@@ -135,7 +145,7 @@ EXCLUDED_COMMERCIAL_DOMAINS = (
     "top10danang.com", "toplistdanang.com", "topdanangaz.com", "danangaz.com",
     "danangbest.com", "inhat.vn", "toplist.vn", "vieclamdanang.vn",
     "mytour.vn", "booking.com", "agoda.com", "traveloka.com",
-    "hagiakhanh.com.vn", "xedihoian.com", "hoianit.com", "danang43.vn", "tpro.com.vn",
+    "hagiakhanh.com.vn", "xedihoian.com", "hoianit.com", "danang43.vn", "tpro.com.vn", "hanamihotel.com",
     "vietnamworks.com", "topcv.vn", "thegioididong.com", "fptshop.com.vn", "dienmayxanh.com",
 )
 
@@ -320,12 +330,7 @@ def detect_district_from_coords(lat: Optional[float], lon: Optional[float]) -> s
 
 def has_danang_signal(text: str) -> bool:
     low = clean_unicode_text(text or "").lower()
-    if any(k in low for k in DN_KEYWORDS):
-        return True
-    for _, keys in DISTRICT_RULES:
-        if any(k in low for k in keys):
-            return True
-    return False
+    return any(k in low for k in DN_KEYWORDS)
 
 
 def has_other_city_signal(text: str) -> bool:
@@ -496,9 +501,14 @@ def extract_danang_phones_from_text(
 
         snippet_has_dn = has_danang_signal(snippet)
         snippet_other = has_other_city_signal(snippet) and not snippet_has_dn
+        hint_has_dn = has_danang_signal(norm_hint)
+        hint_other = has_other_city_signal(norm_hint) and not hint_has_dn
+        text_other = has_other_city_signal(norm_text) and not (snippet_has_dn or hint_has_dn)
 
         if only_danang:
-            if snippet_other:
+            if snippet_other or hint_other:
+                continue
+            if text_other and not has_danang_signal(source_url):
                 continue
             if not (snippet_has_dn or overall_has_dn):
                 continue

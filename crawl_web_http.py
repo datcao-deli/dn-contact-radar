@@ -4,6 +4,7 @@ import random
 import re
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
 from typing import List, Tuple
 
@@ -737,8 +738,8 @@ class WebAndOSMPhoneCrawler:
         session_start: float,
         rel_prefix: str = "",
         max_fresh_per_root: int = 25,
-        max_pages_per_root: int = 6,
-        max_skip_pages: int = 30,
+        max_pages_per_root: int = 3,
+        max_skip_pages: int = 5,
         page_mode: str = "query",
     ) -> int:
         added_total = 0
@@ -841,19 +842,23 @@ class WebAndOSMPhoneCrawler:
                         active_pages_scanned += 1
                     print(f"  📋 Tìm thấy {len(new_on_page)} tin ({len(fresh_links)} tin mới kiểm tra)")
 
-                    for idx, durl in enumerate(fresh_links, 1):
-                        if is_scan_budget_exhausted(session_start):
-                            break
-                        try:
-                            added_total += process_fn(durl, f"[{portal_tag} p{page}:{idx}]")
-                            fetched_for_root += 1
-                            time.sleep(0.22)
-                        except Exception as e:
-                            print(f"  ⚠️ Lỗi tin {durl}: {e}")
+                    with ThreadPoolExecutor(max_workers=6) as pool:
+                        futures = {
+                            pool.submit(process_fn, durl, f"[{portal_tag} p{page}:{idx}]"): durl
+                            for idx, durl in enumerate(fresh_links, 1)
+                        }
+                        for fut in as_completed(futures):
+                            durl = futures[fut]
+                            if is_scan_budget_exhausted(session_start):
+                                break
+                            try:
+                                added_total += fut.result()
+                                fetched_for_root += 1
+                            except Exception as e:
+                                print(f"  ⚠️ Lỗi tin {durl}: {e}")
 
                     if not is_recheck_p1:
                         self._set_cursor(root, next_page)
-                    time.sleep(0.25)
                 except Exception as e:
                     print(f"  ⚠️ Lỗi tải {page_url}: {e}")
                     if not is_recheck_p1:
@@ -1170,13 +1175,13 @@ class WebAndOSMPhoneCrawler:
         seen_urls = set()
         ddgs_empty_streak = 0
         for dork in self._build_extended_web_dorks(dorks)[:max_dorks_per_pass]:
-            if is_scan_budget_exhausted(session_start) or ddgs_empty_streak >= 3:
+            if is_scan_budget_exhausted(session_start) or ddgs_empty_streak >= 2:
                 break
             print(f"\n🔍 [TÌM NHU CẦU CÁ NHÂN ĐN] {dork}")
             try:
-                with DDGS(timeout=6, verify=False) as ddgs:
-                    for backend in ("google", "bing", "yandex"):
-                        if is_scan_budget_exhausted(session_start) or ddgs_empty_streak >= 3:
+                with DDGS(timeout=4, verify=False) as ddgs:
+                    for backend in ("google", "bing"):
+                        if is_scan_budget_exhausted(session_start) or ddgs_empty_streak >= 2:
                             break
                         try:
                             hits = list(ddgs.text(dork, backend=backend, region="vn-vi", max_results=20))
@@ -1184,7 +1189,7 @@ class WebAndOSMPhoneCrawler:
                             hits = []
                         if not hits:
                             ddgs_empty_streak += 1
-                            if ddgs_empty_streak >= 3:
+                            if ddgs_empty_streak >= 2:
                                 print("  ⏸️ Search engine đang bị giới hạn/timeout — tạm bỏ qua DDGS vòng này để quay lại cào web trực tiếp.")
                                 break
                             continue

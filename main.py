@@ -49,6 +49,9 @@ def _deferred_boot_tasks():
     fixed_authors = database.cleanup_invalid_phone_authors()
     if fixed_authors:
         print(f"🧹 Đã chuẩn hóa {fixed_authors} tên liên hệ bị ghi nhầm thành SĐT/email.", flush=True)
+    removed_other = database.cleanup_out_of_province_phones()
+    if removed_other:
+        print(f"🧹 Đã dọn {removed_other} SĐT ngoài tỉnh khỏi danh sách Đà Nẵng.", flush=True)
     giam_sat_va_tu_phuc_hoi_crawler()
 
 
