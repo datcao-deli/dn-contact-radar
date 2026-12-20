@@ -249,11 +249,15 @@ def is_company_contact(text: str, snippet: str, author: str = "", source_url: st
     text_no_landmark = LANDMARK_RE.sub(" ", norm_text)
     snip_no_landmark = LANDMARK_RE.sub(" ", norm_snip)
     first_lines = "\n".join(text_no_landmark.splitlines()[:2])
+    is_chinh_chu = bool(re.search(r"\bchính\s*chủ\b|\bchinh\s*chu\b", norm_text))
 
     # 2. Chặn tập đoàn, công ty, nhà xe, doanh nghiệp, tuyển dụng, bài Top 10...
-    if HARD_CORP_RE.search(text_no_landmark) or HARD_CORP_RE.search(snip_no_landmark):
+    # Nếu bài ghi rõ "chính chủ" (bán nhà/đất/cho thuê), bỏ qua các từ mô tả khu vực xung quanh như "công ty", "khách sạn", "trung tâm".
+    if HARD_CORP_RE.search(snip_no_landmark):
         return True
-    if VENUE_ENTITY_RE.search(first_lines) or VENUE_ENTITY_RE.search(snip_no_landmark):
+    if not is_chinh_chu and (HARD_CORP_RE.search(first_lines) or VENUE_ENTITY_RE.search(first_lines)):
+        return True
+    if VENUE_ENTITY_RE.search(snip_no_landmark):
         return True
 
     # 3. Riêng nhóm Spa / Nail / Thẩm mỹ / Xe ghép: CHỈ nhận bài nhu cầu của khách cá nhân,

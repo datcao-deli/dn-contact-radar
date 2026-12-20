@@ -585,11 +585,14 @@ def cleanup_invalid_phone_authors() -> int:
 
 
 def cleanup_out_of_province_phones() -> int:
-    """Xóa các SĐT ngoài tỉnh bị gán nhầm địa bàn Đà Nẵng (chỉ xóa bản ghi chưa xuất hoặc địa danh ngoài tỉnh rõ ràng)."""
+    """Xóa các SĐT ngoài tỉnh bị gán nhầm địa bàn Đà Nẵng (CHỈ xóa bản ghi chưa xuất, không đụng lịch sử Đã xuất)."""
     try:
         from utils import has_other_city_signal
         with get_db() as db:
-            rows = db.execute("SELECT id, location, source_url FROM phones").fetchall()
+            rows = db.execute(
+                "SELECT id, location, source_url FROM phones "
+                "WHERE (status IS NULL OR status != 'Đã xuất') AND exported_at IS NULL"
+            ).fetchall()
             bad_ids = [
                 r["id"] for r in rows
                 if has_other_city_signal(r["location"] or "")
