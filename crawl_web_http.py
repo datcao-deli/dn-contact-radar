@@ -770,6 +770,7 @@ class WebAndOSMPhoneCrawler:
             active_pages_scanned = 0
             skipped_pages = 0
             next_page = cursor_page
+            page_signatures = {}
 
             while not is_scan_budget_exhausted(session_start):
                 if pages_to_visit:
@@ -817,6 +818,18 @@ class WebAndOSMPhoneCrawler:
                         continue
 
                     empty_streak = 0
+                    if not is_recheck_p1:
+                        signature = frozenset(raw_found)
+                        previous_page = page_signatures.get(signature)
+                        if previous_page is not None:
+                            self._set_cursor(root, 1)
+                            print(
+                                f"  [{portal_tag}] Trang {page} lặp lại {len(signature)} liên kết "
+                                f"của trang {previous_page}. Dừng danh mục, vòng sau về trang 1."
+                            )
+                            break
+                        page_signatures[signature] = page
+
                     new_on_page = []
                     for item in raw_found:
                         full = f"{rel_prefix}{item}" if rel_prefix and item.startswith("/") else item
@@ -853,6 +866,7 @@ class WebAndOSMPhoneCrawler:
                         active_pages_scanned += 1
                     print(f"  📋 Tìm thấy {len(new_on_page)} tin ({len(fresh_links)} tin mới kiểm tra)")
 
+                    added_before_page = added_total
                     futures = {
                         pool.submit(process_fn, durl, f"[{portal_tag} p{page}:{idx}]"): durl
                         for idx, durl in enumerate(fresh_links, 1)
@@ -865,6 +879,7 @@ class WebAndOSMPhoneCrawler:
                         except Exception as e:
                             print(f"  ⚠️ Lỗi tin {durl}: {e}")
 
+                    print(f"  [{portal_tag}] Trang {page} đã lưu thêm {added_total - added_before_page} SĐT.")
                     if not is_recheck_p1:
                         self._set_cursor(root, next_page)
                 except Exception as e:
