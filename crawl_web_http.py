@@ -530,9 +530,10 @@ class WebAndOSMPhoneCrawler:
 
     def _set_cursor(self, root: str, page: int) -> None:
         safe_page = max(1, int(page))
-        self._root_page_cursor[root] = safe_page
         database.set_web_cursor(root, safe_page)
-        self._save_cursors()
+        with config.db_lock:
+            self._root_page_cursor[root] = safe_page
+            self._save_cursors()
 
     def gui_bai_viet_ve_backend(
         self,
@@ -738,8 +739,8 @@ class WebAndOSMPhoneCrawler:
         session_start: float,
         rel_prefix: str = "",
         max_fresh_per_root: int = 25,
-        max_pages_per_root: int = 3,
-        max_skip_pages: int = 5,
+        max_pages_per_root: int = 5,
+        max_skip_pages: int = 15,
         page_mode: str = "query",
     ) -> int:
         added_total = 0
@@ -1288,24 +1289,24 @@ class WebAndOSMPhoneCrawler:
             web_dorks = sources.get("web_dorks") or config.DEFAULT_WEB_DORKS
 
             tong_moi = 0
-            # 1. Rao vặt đa ngành & xe cá nhân Đà Nẵng (RongBay ĐN, Oto.com.vn ĐN)
-            tong_moi += self.quet_rongbay_list(web_urls, session_start=session_start)
-            if not is_scan_budget_exhausted(session_start):
-                tong_moi += self.quet_oto_list(web_urls, session_start=session_start)
-            # 2. Bất động sản cá nhân / chính chủ Đà Nẵng (Alonhadat, Guland, BDS123)
-            if not is_scan_budget_exhausted(session_start):
-                tong_moi += self.quet_alonhadat_list(web_urls, session_start=session_start)
-            if not is_scan_budget_exhausted(session_start):
-                tong_moi += self.quet_guland_list(web_urls, session_start=session_start)
-            if not is_scan_budget_exhausted(session_start):
-                tong_moi += self.quet_bds123_list(web_urls, session_start=session_start)
-            # 3. Phòng trọ & nhà thuê chính chủ Đà Nẵng
-            if not is_scan_budget_exhausted(session_start):
-                tong_moi += self.quet_tromoi_list(web_urls, session_start=session_start)
-            if not is_scan_budget_exhausted(session_start):
-                tong_moi += self.quet_thuephongtro_list(web_urls, session_start=session_start)
-            if not is_scan_budget_exhausted(session_start):
-                tong_moi += self.quet_phongtro123_list(web_urls, session_start=session_start)
+            portal_tasks = (
+                self.quet_rongbay_list,
+                self.quet_oto_list,
+                self.quet_alonhadat_list,
+                self.quet_guland_list,
+                self.quet_bds123_list,
+                self.quet_tromoi_list,
+                self.quet_thuephongtro_list,
+                self.quet_phongtro123_list,
+            )
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                futures = [pool.submit(fn, web_urls, session_start) for fn in portal_tasks]
+                for fut in as_completed(futures):
+                    try:
+                        tong_moi += int(fut.result() or 0)
+                    except Exception as e:
+                        print(f"  ⚠️ Lỗi portal: {e}")
+
             # 4. Tìm kiếm bài nhu cầu cá nhân (có cầu dao ngắt nhanh nếu search engine bị giới hạn)
             if sources.get("enable_ddgs_search", True) and not is_scan_budget_exhausted(session_start):
                 tong_moi += self.quet_web_dorks(web_dorks, session_start=session_start, max_dorks_per_pass=6)

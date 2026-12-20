@@ -147,6 +147,9 @@ DEFAULT_WEB_URLS = [
     "https://rongbay.com/Da-Nang/Xe-may-Xe-dap-c20.html",
     "https://rongbay.com/Da-Nang/Dien-tu-Ky-thuat-so-c279.html",
     "https://rongbay.com/Da-Nang/May-tinh-Laptop-c1.html",
+    "https://rongbay.com/Da-Nang/Thoi-trang-My-pham-c266.html",
+    "https://rongbay.com/Da-Nang/Do-gia-dung-c280.html",
+    "https://rongbay.com/Da-Nang/Dien-thoai-May-tinh-bang-c2.html",
     # Mua bán xe cá nhân Đà Nẵng
     "https://oto.com.vn/mua-ban-xe-da-nang",
     # Bất động sản cá nhân / chính chủ Đà Nẵng
