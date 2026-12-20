@@ -743,6 +743,16 @@ class WebAndOSMPhoneCrawler:
         max_skip_pages: int = 15,
         page_mode: str = "query",
     ) -> int:
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            return self._scan_portal_pages(
+                roots, portal_tag, link_regex, process_fn, session_start, rel_prefix,
+                max_fresh_per_root, max_pages_per_root, max_skip_pages, page_mode, pool,
+            )
+
+    def _scan_portal_pages(
+        self, roots, portal_tag, link_regex, process_fn, session_start, rel_prefix,
+        max_fresh_per_root, max_pages_per_root, max_skip_pages, page_mode, pool,
+    ) -> int:
         added_total = 0
         seen_links = set()
 
@@ -843,20 +853,17 @@ class WebAndOSMPhoneCrawler:
                         active_pages_scanned += 1
                     print(f"  📋 Tìm thấy {len(new_on_page)} tin ({len(fresh_links)} tin mới kiểm tra)")
 
-                    with ThreadPoolExecutor(max_workers=6) as pool:
-                        futures = {
-                            pool.submit(process_fn, durl, f"[{portal_tag} p{page}:{idx}]"): durl
-                            for idx, durl in enumerate(fresh_links, 1)
-                        }
-                        for fut in as_completed(futures):
-                            durl = futures[fut]
-                            if is_scan_budget_exhausted(session_start):
-                                break
-                            try:
-                                added_total += fut.result()
-                                fetched_for_root += 1
-                            except Exception as e:
-                                print(f"  ⚠️ Lỗi tin {durl}: {e}")
+                    futures = {
+                        pool.submit(process_fn, durl, f"[{portal_tag} p{page}:{idx}]"): durl
+                        for idx, durl in enumerate(fresh_links, 1)
+                    }
+                    for fut in as_completed(futures):
+                        durl = futures[fut]
+                        try:
+                            added_total += fut.result()
+                            fetched_for_root += 1
+                        except Exception as e:
+                            print(f"  ⚠️ Lỗi tin {durl}: {e}")
 
                     if not is_recheck_p1:
                         self._set_cursor(root, next_page)
@@ -1087,7 +1094,8 @@ class WebAndOSMPhoneCrawler:
         return self._scan_portal_unlimited(
             roots=roots,
             portal_tag="PHONGTRO123",
-            link_regex=r"https://phongtro123\.com/[^\"'<> ]+-pr\d+\.html",
+            link_regex=r"""(?:(?:https://phongtro123\.com)|(?<=["']))(/(?!/)[^"'<>\s]+-pr\d+\.html)(?=["'?#\s<]|$)""",
+            rel_prefix="https://phongtro123.com",
             process_fn=self._process_phongtro123_detail_url,
             session_start=session_start,
             max_fresh_per_root=20,
@@ -1290,6 +1298,7 @@ class WebAndOSMPhoneCrawler:
 
             tong_moi = 0
             portal_tasks = (
+                self.quet_phongtro123_list,
                 self.quet_rongbay_list,
                 self.quet_oto_list,
                 self.quet_alonhadat_list,
@@ -1297,7 +1306,6 @@ class WebAndOSMPhoneCrawler:
                 self.quet_bds123_list,
                 self.quet_tromoi_list,
                 self.quet_thuephongtro_list,
-                self.quet_phongtro123_list,
             )
             with ThreadPoolExecutor(max_workers=4) as pool:
                 futures = [pool.submit(fn, web_urls, session_start) for fn in portal_tasks]
