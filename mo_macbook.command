@@ -29,11 +29,18 @@ with tempfile.TemporaryDirectory(dir=target.parent) as folder:
     os.link(temp, target)
 PY
 fi
+start_sync() {
+  if [[ -f .env.tidb ]]; then
+    mkdir -p "$DATA_DIR/logs"
+    nohup "$python" tidb_pull.py --watch "$1" >> "$DATA_DIR/logs/tidb.log" 2>&1 </dev/null &
+  fi
+}
 ready() {
   curl -fsS --max-time 2 "$url/api/health" 2>/dev/null | grep -q '"db_stats"'
 }
 if ready; then
   if [[ -f "$DATA_DIR/server.pid" ]] && lsof -nP -a -p "$(cat "$DATA_DIR/server.pid")" -iTCP:8765 -sTCP:LISTEN >/dev/null; then
+    start_sync "$(cat "$DATA_DIR/server.pid")"
     open "$url"
     exit 0
   fi
@@ -49,6 +56,7 @@ for i in {1..60}; do
   kill -0 "$pid" 2>/dev/null || exit 1
   if ready; then
     echo "Đã mở $url — giữ cửa sổ này, nhấn Ctrl+C để tắt web."
+    start_sync "$pid"
     open "$url" || echo "Mở $url trong trình duyệt."
     wait "$pid"
     exit 0
