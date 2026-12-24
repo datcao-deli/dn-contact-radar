@@ -72,8 +72,10 @@ def receive_crawler_post(data: CrawlerPostIn):
 
 
 @router.get("/api/phones")
-def get_phones():
+def get_phones(compact: bool = False):
     records = database.list_all_phones()
+    if compact:
+        return {"records": records}
     stats = database.get_db_stats()
     return {"records": records, "stats": stats}
 

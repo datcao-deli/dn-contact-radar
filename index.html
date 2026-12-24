@@ -673,7 +673,7 @@
         </select>
         <button class="btn" id="btnFlipId" onclick="toggleIdOrder()" title="Đảo chiều ID mới nhất / cũ nhất">⇅ Lật ID</button>
         <button class="btn btn-ghost" id="btnResetExported" style="display:none; color:var(--gold-text);" onclick="resetExportedMarks()" title="Đưa về trạng thái chưa xuất để xuất lại">↺ Bỏ đánh dấu</button>
-        <button class="btn btn-ghost" onclick="refreshFromDB(true)" title="Làm mới dữ liệu">↻ Làm mới</button>
+        <button class="btn btn-ghost" onclick="refreshFromDB()" title="Làm mới dữ liệu">↻ Làm mới</button>
         <button class="btn btn-ghost" style="color:var(--danger); font-weight:700;" onclick="clearAllData()">🗑 Xóa data</button>
       </div>
     </div>
@@ -755,7 +755,9 @@ let isBotRunning = false;
 let activeLogTab = "web";
 let currentSplitGroups = [];
 let idSortDesc = true;
-let lastDataSig = "";
+let lastSyncMs = 0;
+let syncVersion = 0;
+const localDashboard = ["localhost", "127.0.0.1", "[::1]"].includes(location.hostname);
 let lastStatsSig = "";
 let countdownDeadlineMs = 0;
 let isPollingStatus = false;
@@ -765,17 +767,16 @@ function escapeHtml(s) {
   return String(s || "").replace(/[&<>"']/g, m => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m]));
 }
 
-async function refreshFromDB(force = false) {
+async function refreshFromDB() {
+  const version = ++syncVersion;
   try {
-    const resp = await fetch("/api/phones");
-    const data = await resp.json();
-    const incoming = data.records || [];
-    const expCnt = incoming.reduce((acc, r) => acc + (r.exported_at ? 1 : 0), 0);
-    const first = incoming[0] ? `${incoming[0].phone}:${incoming[0].created_at || incoming[0].published_at}` : "";
-    const last = incoming.length ? incoming[incoming.length - 1].phone : "";
-    const sig = `${incoming.length}|${expCnt}|${first}|${last}`;
-    if (!force && sig === lastDataSig) return;
-    lastDataSig = sig;
+    const resp = await fetch("/api/phones?compact=true");
+    if (!resp.ok) throw new Error(String(resp.status));
+    const {records: incoming} = await resp.json();
+    if (version !== syncVersion) return;
+    const exported = incoming.filter(r => r.exported_at).length;
+    lastStatsSig = incoming.length + "|" + exported;
+    lastSyncMs = Date.now();
     allRecords = incoming;
     applyFilters();
   } catch (e) {
@@ -805,15 +806,17 @@ function renderBotCountdownTick() {
 
 function scheduleStatusPoll() {
   if (statusPollTimer) clearTimeout(statusPollTimer);
-  const delayMs = document.hidden ? 5000 : (isBotRunning ? 1500 : 5000);
+  if (document.hidden) return;
+  const delayMs = localDashboard ? (isBotRunning ? 1500 : 5000) : 30000;
   statusPollTimer = setTimeout(refreshBotStatus, delayMs);
 }
 
 async function refreshBotStatus() {
-  if (isPollingStatus) return;
+  if (isPollingStatus || document.hidden) return;
   isPollingStatus = true;
   try {
-    const resp = await fetch("/api/crawler/status");
+    const resp = await fetch("/api/crawler/status?compact=true");
+    if (!resp.ok) throw new Error(String(resp.status));
     const data = await resp.json();
     isBotRunning = !!(data.facebook || data.threads || data.web);
 
@@ -847,9 +850,8 @@ async function refreshBotStatus() {
       btn.className = "btn btn-emerald";
     }
 
-    const statsSig = `${stats.total_unique || 0}|${stats.exported || 0}|${stats.unexported || 0}|${stats.total_posts || 0}`;
-    if (statsSig !== lastStatsSig) {
-      lastStatsSig = statsSig;
+    const statsSig = stats.total_unique + "|" + stats.exported;
+    if (statsSig !== lastStatsSig && (localDashboard || !lastStatsSig || Date.now() - lastSyncMs >= 120000)) {
       await refreshFromDB();
     }
 
@@ -870,7 +872,11 @@ async function toggleBot() {
   countdownDeadlineMs = 0;
   try {
     const endpoint = isBotRunning ? "/api/crawler/stop-all" : "/api/crawler/start-all";
-    await fetch(endpoint, { method: "POST" });
+    const response = await fetch(endpoint, { method: "POST" });
+    if (!response.ok) {
+      const error = await response.json().catch(() => ({}));
+      alert(error.detail || "Không thể thay đổi trạng thái bot.");
+    }
     setTimeout(refreshBotStatus, 600);
   } finally {
     setTimeout(() => { btn.disabled = false; }, 700);
@@ -1063,7 +1069,7 @@ async function clearAllData() {
   await fetch("/api/phones", { method: "DELETE" });
   selectedPhones.clear();
   closeSplitDrawer();
-  await refreshFromDB(true);
+  await refreshFromDB();
 }
 
 /* Split & Export */
@@ -1181,7 +1187,7 @@ async function markRecordsExported(items) {
     for (const p of phones) selectedPhones.delete(p);
     const chkAll = document.getElementById("chkAll");
     if (chkAll) chkAll.checked = false;
-    await refreshFromDB(true);
+    await refreshFromDB();
   } catch (e) {
     console.error("Mark exported error:", e);
   }
@@ -1201,7 +1207,7 @@ async function resetExportedMarks() {
     body: JSON.stringify({ phones: targetPhones })
   });
   selectedPhones.clear();
-  await refreshFromDB(true);
+  await refreshFromDB();
 }
 
 async function downloadXlsxGroups(groups, filename, itemsToMark) {
@@ -1257,10 +1263,12 @@ async function downloadGroupCSV(idx) {
 }
 
 window.addEventListener("DOMContentLoaded", async () => {
-  await Promise.all([refreshFromDB(), loadSourcesConfig(), refreshBotStatus()]);
+  await Promise.all([refreshFromDB(), loadSourcesConfig()]);
+  refreshBotStatus();
   setInterval(renderBotCountdownTick, 1000);
   document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) refreshBotStatus();
+    if (document.hidden) clearTimeout(statusPollTimer);
+    else refreshBotStatus();
   });
 });
 </script>

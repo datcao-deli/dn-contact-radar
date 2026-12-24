@@ -65,14 +65,15 @@ def start_scheduler():
         coalesce=True,
         misfire_grace_time=3600,
     )
-    scheduler.add_job(
-        keep_alive_render_anti_sleep,
-        "interval",
-        minutes=4,
-        id="keep_alive_render",
-        coalesce=True,
-        misfire_grace_time=600,
-    )
+    if os.getenv("ENABLE_KEEP_ALIVE") == "1":
+        scheduler.add_job(
+            keep_alive_render_anti_sleep,
+            "interval",
+            minutes=4,
+            id="keep_alive_render",
+            coalesce=True,
+            misfire_grace_time=600,
+        )
     scheduler.start()
     t = threading.Timer(3.0, _deferred_boot_tasks)
     t.daemon = True

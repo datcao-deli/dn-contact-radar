@@ -2,11 +2,13 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import time
 from datetime import datetime
 from typing import List
 
 import config
+import database
 from utils import _is_worker_argv, _tien_trinh_dang_chay, invalidate_crawler_status_cache
 
 
@@ -23,11 +25,14 @@ def get_crawler_desired_state() -> dict:
 
 
 def _write_desired_state(state: dict) -> None:
-    try:
-        with open(config.CRAWLER_DESIRED_STATE_FILE, "w", encoding="utf-8") as f:
+    with tempfile.NamedTemporaryFile(mode="w", dir=config.LOGS_DIR, encoding="utf-8", delete=False) as f:
+        try:
             json.dump(state, f)
-    except Exception:
-        pass
+            f.flush()
+            os.replace(f.name, config.CRAWLER_DESIRED_STATE_FILE)
+        except Exception:
+            os.unlink(f.name)
+            raise
 
 
 def set_crawler_desired_state(key: str, state: bool) -> None:
@@ -39,6 +44,18 @@ def set_crawler_desired_state(key: str, state: bool) -> None:
         current["scan_started_at"] = time.time()
     elif not is_any_active:
         current["scan_started_at"] = 0.0
+    _write_desired_state(current)
+
+
+def reserve_cloud_window() -> None:
+    if not os.getenv("RENDER"):
+        return
+    minutes = max(1, min(1440, int(os.getenv("RENDER_WINDOW_MINUTES", "240"))))
+    deadline = database.cloud_scan_deadline(datetime.now(database.VN_TZ), minutes)
+    if deadline <= time.time():
+        raise TimeoutError("Đã hết khung giờ quét Render hôm nay. Thử lại ngày mai theo giờ Việt Nam.")
+    current = get_crawler_desired_state()
+    current["cloud_deadline"] = deadline
     _write_desired_state(current)
 
 
@@ -58,7 +75,10 @@ def get_scan_timer_info() -> dict:
     started_at = float(desired.get("scan_started_at") or 0.0)
     if active and started_at <= 0:
         started_at = reset_scan_timer()
-    remaining_sec = max(0, int((started_at + duration_sec) - time.time())) if (active and started_at > 0) else 0
+    deadline = started_at + duration_sec
+    if os.getenv("RENDER"):
+        deadline = min(deadline, float(desired.get("cloud_deadline", 0)))
+    remaining_sec = max(0, int(deadline - time.time())) if active else 0
     return {
         "active": active,
         "duration_seconds": duration_sec,
@@ -71,6 +91,8 @@ def is_scan_budget_exhausted(fallback_start_ts: float = 0.0) -> bool:
     info = get_scan_timer_info()
     if info["active"]:
         return info["remaining_seconds"] <= 0
+    if os.getenv("RENDER"):
+        return True
     if fallback_start_ts > 0:
         return (time.time() - fallback_start_ts) >= info["duration_seconds"]
     return False

@@ -1,5 +1,5 @@
 import os
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Depends
 
 import config
 import database
@@ -9,6 +9,7 @@ from crawler_service import (
     get_crawler_desired_state,
     get_scan_timer_info,
     reset_scan_timer,
+    reserve_cloud_window,
     set_crawler_desired_state,
     _start_facebook_crawler,
     _start_threads_crawler,
@@ -20,9 +21,11 @@ router = APIRouter(tags=["Crawler"])
 
 
 @router.get("/api/crawler/status")
-async def crawler_status():
+def crawler_status(compact: bool = False):
     status = get_all_crawlers_status()
     desired = get_crawler_desired_state()
+    if compact:
+        return {**status, "timer": get_scan_timer_info(), "db_stats": database.phone_counts()}
     stats = database.get_db_stats()
     timer = get_scan_timer_info()
     return {
@@ -33,7 +36,14 @@ async def crawler_status():
     }
 
 
-@router.post("/api/crawler/start")
+async def check_window():
+    try:
+        reserve_cloud_window()
+    except TimeoutError as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+
+
+@router.post("/api/crawler/start", dependencies=[Depends(check_window)])
 async def start_crawler():
     try:
         set_crawler_desired_state("facebook", True)
@@ -54,7 +64,7 @@ async def stop_crawler():
         raise HTTPException(status_code=500, detail=f"Lỗi dừng Bot Facebook: {e}")
 
 
-@router.post("/api/crawler/threads/start")
+@router.post("/api/crawler/threads/start", dependencies=[Depends(check_window)])
 async def start_threads():
     try:
         set_crawler_desired_state("threads", True)
@@ -75,7 +85,7 @@ async def stop_threads():
         raise HTTPException(status_code=500, detail=f"Lỗi dừng Bot Threads: {e}")
 
 
-@router.post("/api/crawler/web/start")
+@router.post("/api/crawler/web/start", dependencies=[Depends(check_window)])
 async def start_web():
     try:
         set_crawler_desired_state("web", True)
@@ -96,7 +106,7 @@ async def stop_web():
         raise HTTPException(status_code=500, detail=f"Lỗi dừng Bot Web/OSM: {e}")
 
 
-@router.post("/api/crawler/start-all")
+@router.post("/api/crawler/start-all", dependencies=[Depends(check_window)])
 async def start_all_crawlers():
     reset_scan_timer()
     await start_crawler()

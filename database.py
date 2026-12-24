@@ -495,6 +495,15 @@ def unmark_phones_exported(phones: Optional[List[str]] = None) -> int:
         return updated
 
 
+def phone_counts() -> Dict:
+    with get_db() as db:
+        row = db.execute("""
+            SELECT COUNT(*) AS total_unique, COUNT(NULLIF(exported_at, '')) AS exported
+            FROM phones WHERE phone_type = 'Di động' AND length(phone) = 10
+        """).fetchone()
+        return dict(row)
+
+
 def get_db_stats() -> Dict:
     with get_db() as db:
         total_phones = int(db.execute("SELECT COUNT(*) AS cnt FROM phones WHERE phone_type = 'Di động' AND length(phone) = 10").fetchone()["cnt"])
@@ -615,27 +624,18 @@ def cleanup_out_of_province_phones() -> int:
         return 0
 
 
-def _ensure_crawler_meta_table(db) -> None:
-    if _use_mysql():
+def cloud_scan_deadline(now: datetime, minutes: int) -> float:
+    # Shared across restarts. Repeated starts cannot extend today's window.
+    key = f"scan_window:{now.date().isoformat()}"
+    insert = "INSERT IGNORE" if _use_mysql() else "INSERT OR IGNORE"
+    with get_db() as db:
         db.execute(
-            """
-            CREATE TABLE IF NOT EXISTS crawler_meta (
-                meta_key VARCHAR(255) PRIMARY KEY,
-                meta_value TEXT NOT NULL,
-                updated_at VARCHAR(64) NOT NULL
-            ) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
-            """
+            f"{insert} INTO crawler_meta (meta_key, meta_value, updated_at) VALUES (?, ?, ?)",
+            (key, str(now.timestamp()), now.isoformat()),
         )
-    else:
-        db.execute(
-            """
-            CREATE TABLE IF NOT EXISTS crawler_meta (
-                meta_key TEXT PRIMARY KEY,
-                meta_value TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            )
-            """
-        )
+        row = db.execute("SELECT meta_value FROM crawler_meta WHERE meta_key = ?", (key,)).fetchone()
+    midnight = (now + timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+    return min(float(row["meta_value"]) + minutes * 60, midnight.timestamp())
 
 
 def get_web_cursors() -> Dict[str, int]:
@@ -644,7 +644,6 @@ def get_web_cursors() -> Dict[str, int]:
     prefix = "web_cursor:"
     try:
         with get_db() as db:
-            _ensure_crawler_meta_table(db)
             rows = db.execute(
                 "SELECT meta_key, meta_value FROM crawler_meta WHERE meta_key LIKE ?",
                 (f"{prefix}%",),
@@ -672,7 +671,6 @@ def set_web_cursor(root: str, page: int) -> None:
     ts = now_vn_iso()
     try:
         with get_db() as db:
-            _ensure_crawler_meta_table(db)
             if _use_mysql():
                 db.execute(
                     """
