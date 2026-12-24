@@ -27,6 +27,7 @@ from utils import (
     create_http_client,
     detect_district,
     extract_danang_phones_from_text,
+    has_danang_signal,
     has_other_city_signal,
     is_company_contact,
     is_dental_contact,
@@ -610,20 +611,28 @@ class WebAndOSMPhoneCrawler:
         return added
 
     def _process_phongtro123_detail_url(self, durl: str, label: str = "") -> int:
+        if has_other_city_signal(durl):
+            return 0
         resp = self.client.get(durl)
         if resp.status_code != 200:
             return 0
         name, addr, desc, raw_phones, published_at = parse_phongtro123_detail(resp.text, durl)
+        if has_other_city_signal(f"{addr}\n{name}\n{desc[:400]}"):
+            return 0
         clean_desc = desc.replace("0909316890", "").replace("0909 316 890", "")
         phone_line = f"\nLiên hệ {name}: " + " / ".join(raw_phones) if raw_phones else ""
         text_blob = f"Đà Nẵng\n{clean_desc}\nĐịa chỉ: {addr}{phone_line}"
         return self._submit_web_contact(text_blob, addr, durl, name, published_at, "Cá nhân (Phòng trọ ĐN)", label)
 
     def _process_bds123_detail_url(self, durl: str, label: str = "") -> int:
+        if has_other_city_signal(durl):
+            return 0
         resp = self.client.get(durl)
         if resp.status_code != 200:
             return 0
         name, addr, desc, raw_phones, published_at = parse_phongtro123_detail(resp.text, durl)
+        if not self._is_verified_danang_listing(durl, "", desc, name, addr):
+            return 0
         filtered_phones = [p for p in raw_phones if re.sub(r"\D+", "", p) not in BDS123_EXCLUDED_PHONES]
         clean_desc = desc
         for ex in BDS123_EXCLUDED_PHONES:
@@ -633,11 +642,13 @@ class WebAndOSMPhoneCrawler:
         return self._submit_web_contact(text_blob, addr, durl, name, published_at, "BĐS Đà Nẵng (BDS123)", label)
 
     def _process_alonhadat_detail_url(self, durl: str, label: str = "") -> int:
+        if has_other_city_signal(durl):
+            return 0
         resp = self.client.get(durl)
         if resp.status_code != 200:
             return 0
         name, addr, desc, raw_phones, published_at = parse_alonhadat_detail(resp.text)
-        if not raw_phones:
+        if not raw_phones or not self._is_verified_danang_listing(durl, "", desc, name, addr):
             return 0
         clean_desc = desc
         for ex in ALONHADAT_EXCLUDED_PHONES:
@@ -647,14 +658,16 @@ class WebAndOSMPhoneCrawler:
         return self._submit_web_contact(text_blob, addr, durl, name, published_at, "BĐS Đà Nẵng (Alonhadat)", label)
 
     def _process_rongbay_detail_url(self, durl: str, label: str = "") -> int:
+        if has_other_city_signal(durl):
+            return 0
         resp = self.client.get(durl)
         if resp.status_code != 200:
             return 0
         name, addr, desc, raw_phones, published_at = parse_rongbay_detail(resp.text)
         if not raw_phones or is_dental_contact(desc, desc, name, durl):
             return 0
-        # Loại bỏ các tin rao tỉnh khác đăng chéo mục Đà Nẵng (vd: Điện Bàn, Quảng Nam, TP.HCM...)
-        if has_other_city_signal(desc) and detect_district(desc) == "Đà Nẵng (Chung)" and "đà nẵng" not in desc.lower():
+        # Loại bỏ các tin rao tỉnh khác đăng chéo mục Đà Nẵng (vd: Điện Bàn, Quảng Nam, TP.HCM, Hà Nội...)
+        if has_other_city_signal(f"{addr}\n{name}\n{desc[:500]}"):
             return 0
         clean_desc = desc
         for ex in RONGBAY_EXCLUDED_PHONES:
@@ -670,7 +683,7 @@ class WebAndOSMPhoneCrawler:
         name, addr, desc, raw_phones, published_at = parse_oto_detail(resp.text)
         if not raw_phones:
             return 0
-        if has_other_city_signal(addr) and "đà nẵng" not in addr.lower():
+        if has_other_city_signal(f"{addr}\n{name}\n{desc[:400]}"):
             return 0
         clean_desc = desc
         for ex in OTO_EXCLUDED_PHONES:
@@ -680,24 +693,39 @@ class WebAndOSMPhoneCrawler:
         return self._submit_web_contact(text_blob, addr, durl, name, published_at, "Xe cá nhân ĐN (Oto.com.vn)", label)
 
     def _process_tromoi_detail_url(self, durl: str, label: str = "") -> int:
+        if has_other_city_signal(durl):
+            return 0
         resp = self.client.get(durl)
         if resp.status_code != 200:
             return 0
         name, addr, title, raw_phones, published_at = parse_tromoi_detail(resp.text)
-        if not raw_phones:
+        if not raw_phones or has_other_city_signal(f"{addr}\n{name}\n{title}"):
             return 0
         text_blob = f"Đà Nẵng\n{title}\nĐịa chỉ: {addr}\nLiên hệ {name}: " + " / ".join(raw_phones)
         return self._submit_web_contact(text_blob, addr, durl, name, published_at, "Cá nhân (Trọ Mới ĐN)", label)
 
     def _process_thuephongtro_detail_url(self, durl: str, label: str = "") -> int:
+        if has_other_city_signal(durl):
+            return 0
         resp = self.client.get(durl)
         if resp.status_code != 200:
             return 0
         name, addr, desc, raw_phones, published_at = parse_thuephongtro_detail(resp.text)
+        if has_other_city_signal(f"{addr}\n{name}\n{desc[:400]}"):
+            return 0
         clean_desc = desc.replace("0938346879", "").replace("0909316890", "")
         phone_line = f"\nLiên hệ: " + " / ".join(raw_phones) if raw_phones else ""
         text_blob = f"Đà Nẵng\n{clean_desc}\nĐịa chỉ: {addr}{phone_line}"
         return self._submit_web_contact(text_blob, addr, durl, name, published_at, "Cá nhân (Thuê Phòng Trọ ĐN)", label)
+
+    def _is_verified_danang_listing(self, durl: str, title: str, desc: str, name: str, page_addr: str = "") -> bool:
+        url_low = (durl or "").lower()
+        if any(bad in url_low for bad in ("nha-xuong", "kho-xuong", "van-phong", "bat-dong-san-khac", "nha-kho")):
+            return False
+        check_scope = f"{durl}\n{title}\n{page_addr}\n{name}"
+        if has_other_city_signal(check_scope) or has_other_city_signal(desc[:400]):
+            return False
+        return bool(has_danang_signal(f"{durl} {title} {page_addr} {desc}"))
 
     def _process_cafeland_detail_url(self, durl: str, label: str = "") -> int:
         if "/moi-gioi/" in durl:
@@ -709,8 +737,12 @@ class WebAndOSMPhoneCrawler:
         title = soup.title.string.strip() if soup.title and soup.title.string else ""
         name_el = soup.select_one(".profile-name, .contact-name, .author-name")
         name = clean_author_candidate(name_el.get_text(" ", strip=True)) if name_el else ""
+        addr_el = soup.select_one(".infor-data, .location, .breadcrumb, .reals-location")
+        page_addr = clean_unicode_text(addr_el.get_text(" ", strip=True)[:250]) if addr_el else ""
         desc_el = soup.select_one(".reals-description, .description, .detail-content, article")
         desc = clean_unicode_text(desc_el.get_text("\n", strip=True)[:800]) if desc_el else clean_unicode_text(title)
+        if not self._is_verified_danang_listing(durl, title, desc, name, page_addr):
+            return 0
         raw_sources = re.findall(r"zalo\.me/(0\d{9})", resp.text)
         raw_sources.extend(PHONE_RE.findall(desc))
         seen = set()
@@ -724,7 +756,7 @@ class WebAndOSMPhoneCrawler:
                 raw_phones.append(d)
         if not raw_phones:
             return 0
-        dist = detect_district(f"{title}\n{desc}")
+        dist = detect_district(f"{title}\n{page_addr}\n{desc}")
         addr = f"Quận {dist}, Đà Nẵng" if dist != "Đà Nẵng (Chung)" else "Đà Nẵng"
         text_blob = f"Đà Nẵng\n{title}\n{desc}\nĐịa chỉ: {addr}\nLiên hệ {name}: " + " / ".join(raw_phones)
         return self._submit_web_contact(text_blob, addr, durl, name, FALLBACK_OLD_TS, "BĐS Đà Nẵng (CafeLand)", label)
@@ -737,8 +769,12 @@ class WebAndOSMPhoneCrawler:
         title = soup.title.string.strip() if soup.title and soup.title.string else ""
         name_el = soup.select_one(".name, .author-name, .contact-name")
         name = clean_author_candidate(name_el.get_text(" ", strip=True)) if name_el else ""
+        addr_el = soup.select_one(".breadcrumb, .location, .address")
+        page_addr = clean_unicode_text(addr_el.get_text(" ", strip=True)[:250]) if addr_el else ""
         desc_el = soup.select_one(".body, .content, .description, article")
         desc = clean_unicode_text(desc_el.get_text("\n", strip=True)[:800]) if desc_el else clean_unicode_text(title)
+        if not self._is_verified_danang_listing(durl, title, desc, name, page_addr):
+            return 0
         raw_sources = re.findall(r'data-show=["\']([^"\']+)["\']', resp.text)
         raw_sources.extend(PHONE_RE.findall(desc))
         seen = set()
@@ -753,12 +789,14 @@ class WebAndOSMPhoneCrawler:
                     raw_phones.append(d)
         if not raw_phones:
             return 0
-        dist = detect_district(f"{title}\n{desc}")
+        dist = detect_district(f"{title}\n{page_addr}\n{desc}")
         addr = f"Quận {dist}, Đà Nẵng" if dist != "Đà Nẵng (Chung)" else "Đà Nẵng"
         text_blob = f"Đà Nẵng\n{title}\n{desc}\nĐịa chỉ: {addr}\nLiên hệ {name}: " + " / ".join(raw_phones)
         return self._submit_web_contact(text_blob, addr, durl, name, FALLBACK_OLD_TS, "BĐS Đà Nẵng (Batdongsan.vn)", label)
 
     def _process_homedy_detail_url(self, durl: str, label: str = "") -> int:
+        if has_other_city_signal(durl):
+            return 0
         resp = self.client.get(durl)
         if resp.status_code != 200:
             return 0
@@ -766,8 +804,12 @@ class WebAndOSMPhoneCrawler:
         title = soup.title.string.strip() if soup.title and soup.title.string else ""
         name_el = soup.select_one(".agency .name, .contact .name, .agency-info .name")
         name = clean_author_candidate(name_el.get_text(" ", strip=True)) if name_el else ""
+        addr_el = soup.select_one(".address, .breadcrumb, .product-detail-address")
+        page_addr = clean_unicode_text(addr_el.get_text(" ", strip=True)[:250]) if addr_el else ""
         desc_el = soup.select_one(".description, .product-detail-description, .content, article")
         desc = clean_unicode_text(desc_el.get_text("\n", strip=True)[:800]) if desc_el else clean_unicode_text(title)
+        if not self._is_verified_danang_listing(durl, title, desc, name, page_addr):
+            return 0
         raw_sources = re.findall(r'data-mobile=["\']([^"\']+)["\']', resp.text)
         raw_sources.extend(PHONE_RE.findall(desc))
         seen = set()
@@ -782,12 +824,14 @@ class WebAndOSMPhoneCrawler:
                     raw_phones.append(d)
         if not raw_phones:
             return 0
-        dist = detect_district(f"{title}\n{desc}")
+        dist = detect_district(f"{title}\n{page_addr}\n{desc}")
         addr = f"Quận {dist}, Đà Nẵng" if dist != "Đà Nẵng (Chung)" else "Đà Nẵng"
         text_blob = f"Đà Nẵng\n{title}\n{desc}\nĐịa chỉ: {addr}\nLiên hệ {name}: " + " / ".join(raw_phones)
         return self._submit_web_contact(text_blob, addr, durl, name, FALLBACK_OLD_TS, "BĐS Đà Nẵng (Homedy)", label)
 
     def _process_nhadat247_detail_url(self, durl: str, label: str = "") -> int:
+        if has_other_city_signal(durl):
+            return 0
         resp = self.client.get(durl)
         if resp.status_code != 200:
             return 0
@@ -795,8 +839,12 @@ class WebAndOSMPhoneCrawler:
         title = soup.title.string.strip() if soup.title and soup.title.string else ""
         name_el = soup.select_one(".contact-name, .user-name, .name, .author")
         name = clean_author_candidate(name_el.get_text(" ", strip=True)) if name_el else ""
+        addr_el = soup.select_one(".breadcrumb, .address, .location")
+        page_addr = clean_unicode_text(addr_el.get_text(" ", strip=True)[:250]) if addr_el else ""
         desc_el = soup.select_one(".detail-content, .description, .content-detail, article")
         desc = clean_unicode_text(desc_el.get_text("\n", strip=True)[:800]) if desc_el else clean_unicode_text(title)
+        if not self._is_verified_danang_listing(durl, title, desc, name, page_addr):
+            return 0
         raw_sources = re.findall(r'"Số điện thoại"\s*,\s*"value"\s*:\s*"([^"]+)"', resp.text)
         for a in soup.select('a[href^="tel:"]'):
             raw_sources.append(a.get("href", "") + " " + a.get_text(" ", strip=True))
@@ -813,7 +861,7 @@ class WebAndOSMPhoneCrawler:
                     raw_phones.append(d)
         if not raw_phones:
             return 0
-        dist = detect_district(f"{title}\n{desc}")
+        dist = detect_district(f"{title}\n{page_addr}\n{desc}")
         addr = f"Quận {dist}, Đà Nẵng" if dist != "Đà Nẵng (Chung)" else "Đà Nẵng"
         text_blob = f"Đà Nẵng\n{title}\n{desc}\nĐịa chỉ: {addr}\nLiên hệ {name}: " + " / ".join(raw_phones)
         return self._submit_web_contact(text_blob, addr, durl, name, FALLBACK_OLD_TS, "BĐS Đà Nẵng (Nhadat247)", label)
@@ -1213,11 +1261,17 @@ class WebAndOSMPhoneCrawler:
                         digits = re.sub(r"\D+", "", raw_phone)
                         if not digits or digits in GULAND_EXCLUDED_PHONES or digits in seen_local:
                             continue
+                        card_box = a.find_parent(["article", "li"]) or (a.parent.parent if a.parent and a.parent.parent else a.parent)
+                        card_txt = clean_unicode_text(card_box.get_text(" ", strip=True)[:500]) if card_box else ""
+                        if has_other_city_signal(card_txt):
+                            continue
                         seen_local.add(digits)
                         post_id = (a.get("data-id") or "").strip()
                         raw_txt = re.sub(r"\s+", " ", a.get_text(" ", strip=True))
                         clean_name = re.sub(r"\s+\d+\s*(?:phút|giờ|ngày|tuần|tháng)\s*trước.*$", "", raw_txt, flags=re.I).strip()
                         clean_name = re.sub(r"\s*0\d+\*+.*$", "", clean_name).strip()[:50]
+                        if has_other_city_signal(clean_name) or is_company_contact(card_txt, card_txt, clean_name, ""):
+                            continue
                         durl = f"https://guland.vn/post/{post_id}" if post_id else f"{page_url}#p{digits}"
                         candidates.append((durl, clean_name, raw_phone))
 
@@ -1638,8 +1692,6 @@ class WebAndOSMPhoneCrawler:
             portal_tasks = [
                 self.quet_homedy_list,
                 self.quet_nhadat247_list,
-                self.quet_raovat321_list,
-                self.quet_bonbanh_list,
                 self.quet_batdongsanvn_list,
                 self.quet_cafeland_list,
                 self.quet_phongtro123_list,

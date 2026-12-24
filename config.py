@@ -186,15 +186,12 @@ DEFAULT_FB_DORKS = [
     'site:facebook.com/groups "Đà Nẵng" "cần 1 ghế" "09" -nha-khoa',
     'site:facebook.com/groups "Đà Nẵng" "cần 2 ghế" "09" -nha-khoa',
     'site:facebook.com/groups "Đà Nẵng" "ai có xe" "09" -nha-khoa',
-    # Spa / Nail / Thẩm mỹ — CHỈ bài nhu cầu khách hỏi/tìm chỗ làm
-    'site:facebook.com/groups "Đà Nẵng" "cần làm nail" "09" -nha-khoa',
-    'site:facebook.com/groups "Đà Nẵng" "xin review" "nail" "09" -nha-khoa',
-    'site:facebook.com/groups "Đà Nẵng" "tìm chỗ làm nail" "09" -nha-khoa',
-    'site:facebook.com/groups "Đà Nẵng" "xin review" "spa" "09" -nha-khoa',
-    'site:facebook.com/groups "Đà Nẵng" "cần tìm spa" "09" -nha-khoa',
-    'site:facebook.com/groups "Đà Nẵng" "xin review" "thẩm mỹ" "09" -nha-khoa',
-    'site:facebook.com/groups "Đà Nẵng" "tìm chỗ nối mi" "09" -nha-khoa',
-    'site:facebook.com/groups "Đà Nẵng" "tìm chỗ gội đầu" "09" -nha-khoa',
+    # Nail — CHỈ bài nhu cầu khách hỏi/tìm chỗ làm
+    'site:facebook.com/groups "Đà Nẵng" "cần làm nail" "09" -nha-khoa -tham-my',
+    'site:facebook.com/groups "Đà Nẵng" "xin review" "nail" "09" -nha-khoa -tham-my',
+    'site:facebook.com/groups "Đà Nẵng" "tìm chỗ làm nail" "09" -nha-khoa -tham-my',
+    'site:facebook.com/groups "Đà Nẵng" "tìm chỗ nối mi" "09" -nha-khoa -tham-my',
+    'site:facebook.com/groups "Đà Nẵng" "tìm chỗ gội đầu" "09" -nha-khoa -tham-my',
     # BĐS chính chủ / mua bán cá nhân
     'site:facebook.com/groups "Đà Nẵng" "chính chủ bán nhà" "09" -nha-khoa',
     'site:facebook.com/groups "Đà Nẵng" "chính chủ bán đất" "09" -nha-khoa',
@@ -221,9 +218,6 @@ DEFAULT_THREADS_QUERIES = [
     "đà nẵng tìm xe ghép",
     "đà nẵng cần làm nail",
     "đà nẵng xin review nail",
-    "đà nẵng xin review spa",
-    "đà nẵng xin review thẩm mỹ",
-    "đà nẵng tìm chỗ làm đẹp",
     "đà nẵng chính chủ bán nhà",
     "đà nẵng chính chủ bán đất",
     "đà nẵng cần mua nhà",
@@ -254,9 +248,6 @@ DEFAULT_WEB_URLS = [
     "https://rongbay.com/Da-Nang/Thoi-trang-My-pham-c266.html",
     "https://rongbay.com/Da-Nang/Do-gia-dung-c280.html",
     "https://rongbay.com/Da-Nang/Dien-thoai-May-tinh-bang-c2.html",
-    "https://raovat321.com/da-nang",
-    # Mua bán xe cá nhân Đà Nẵng
-    "https://bonbanh.com/oto-da-nang",
     # Bất động sản cá nhân / chính chủ Đà Nẵng (tổng + từng quận)
     "https://alonhadat.com.vn/can-ban-nha-dat/da-nang",
     "https://alonhadat.com.vn/cho-thue-nha-dat/da-nang",
@@ -334,13 +325,11 @@ DEFAULT_WEB_URLS = [
 ]
 
 DEFAULT_WEB_DORKS = [
-    '"Đà Nẵng" "cần tìm xe ghép" "09" -nha-khoa',
-    '"Đà Nẵng" "tìm xe ghép" "09" -nha-khoa',
-    '"Đà Nẵng" "cần 1 ghế" "09" -nha-khoa',
-    '"Đà Nẵng" "xin review" "spa" "09" -nha-khoa',
-    '"Đà Nẵng" "xin review" "nail" "09" -nha-khoa',
-    '"Đà Nẵng" "cần làm nail" "09" -nha-khoa',
-    '"Đà Nẵng" "xin review" "thẩm mỹ" "09" -nha-khoa',
+    '"Đà Nẵng" "cần tìm xe ghép" "09" -nha-khoa -tham-my',
+    '"Đà Nẵng" "tìm xe ghép" "09" -nha-khoa -tham-my',
+    '"Đà Nẵng" "cần 1 ghế" "09" -nha-khoa -tham-my',
+    '"Đà Nẵng" "xin review" "nail" "09" -nha-khoa -tham-my',
+    '"Đà Nẵng" "cần làm nail" "09" -nha-khoa -tham-my',
     '"Đà Nẵng" "chính chủ bán nhà" "09" -nha-khoa',
     '"Đà Nẵng" "chính chủ bán đất" "09" -nha-khoa',
     '"Đà Nẵng" "cần mua nhà" "09" -nha-khoa',

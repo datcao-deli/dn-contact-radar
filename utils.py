@@ -53,21 +53,50 @@ DISTRICT_RULES = [
 ]
 
 OTHER_CITY_KEYWORDS = [
-    "hà nội", "ha noi", "hanoi", "tp.hcm", "tp hcm", "tphcm", "hồ chí minh", "ho chi minh",
-    "sài gòn", "sai gon", "saigon", "hải phòng", "hai phong", "cần thơ", "can tho",
-    "bình dương", "binh duong", "đồng nai", "dong nai", "biên hòa", "bien hoa",
-    "nha trang", "khánh hòa", "khanh hoa", "thừa thiên huế", "tp huế", "tp. huế",
-    "quảng nam", "quang nam", "hội an", "hoi an", "tam kỳ", "tam ky", "điện bàn", "đại lộc", "duy xuyên", "núi thành",
-    "quy nhơn", "bình định", "vũng tàu", "bà rịa", "bàu lâm", "bình châu", "xuyên mộc",
-    "đà lạt", "lâm đồng", "bảo lộc", "nghệ an", "tp vinh", "thanh hóa", "thanh hoa",
-    "bắc ninh", "bắc giang", "hưng yên", "hải dương", "thái nguyên", "nam định", "ninh bình",
-    "phú thọ", "vĩnh phúc", "quảng ninh", "hạ long", "hà nam", "thái bình", "lào cai", "sơn la",
-    "quảng bình", "đồng hới", "quảng trị", "đông hà", "quảng ngãi", "phú yên", "tuy hòa",
-    "gia lai", "pleiku", "đắk lắk", "buôn ma thuột", "kon tum", "đắk nông",
-    "ninh thuận", "phan rang", "phan thiết", "tây ninh", "long an", "tân an",
-    "tiền giang", "mỹ tho", "bến tre", "vĩnh long", "đồng tháp", "cao lãnh",
-    "an giang", "long xuyên", "kiên giang", "rạch giá", "phú quốc", "cà mau", "bạc liêu", "sóc trăng", "hậu giang", "trà vinh",
+    "hà nội", "ha noi", "ha-noi", "hanoi", "tp.hcm", "tp hcm", "tp-hcm", "tphcm", "hồ chí minh", "ho chi minh", "ho-chi-minh",
+    "sài gòn", "sai gon", "sai-gon", "saigon", "hải phòng", "hai phong", "hai-phong", "cần thơ", "can tho", "can-tho", "ninh kiều", "ninh-kieu",
+    # Quận/huyện Hà Nội
+    "hà đông", "ha dong", "ha-dong", "long biên", "long bien", "long-bien", "ba đình", "ba dinh", "ba-dinh",
+    "hoàng mai", "hoang mai", "hoang-mai", "hai bà trưng", "hai ba trung", "hai-ba-trung",
+    "cầu giấy", "cau giay", "cau-giay", "thanh xuân", "thanh xuan", "thanh-xuan",
+    "đống đa", "dong da", "dong-da", "tây hồ", "tay ho", "tay-ho", "hoàn kiếm", "hoan kiem", "hoan-kiem",
+    "nam từ liêm", "bắc từ liêm", "tu-liem", "gia lâm", "gia-lam", "đông anh", "dong-anh", "thanh trì", "thanh-tri", "hoài đức", "hoai-duc",
+    "bát tràng", "bat trang", "bat-trang", "kim giang", "thụy khuê", "định công", "bạch mai",
+    # Quận/huyện TP.HCM
+    "thủ đức", "thu duc", "thu-duc", "bình thạnh", "binh thanh", "binh-thanh", "gò vấp", "go vap", "go-vap",
+    "tân bình", "tan binh", "tan-binh", "tân phú", "tan phu", "tan-phu", "phú nhuận", "phu nhuan", "phu-nhuan",
+    "bình tân", "binh tan", "binh-tan", "gia định", "gia dinh", "nhà bè", "nha-be", "hóc môn", "hoc-mon",
+    "bình chánh", "binh-chanh", "củ chi", "cu-chi", "cityland",
+    "quận 1", "quận 2", "quận 3", "quận 4", "quận 5", "quận 6", "quận 7", "quận 8", "quận 9", "quận 10", "quận 11", "quận 12",
+    "quan-1", "quan-2", "quan-3", "quan-4", "quan-5", "quan-6", "quan-7", "quan-8", "quan-9", "quan-10", "quan-11", "quan-12",
+    # Tỉnh/thành & thị xã lân cận khác (gồm cả slug URL)
+    "bình dương", "binh duong", "binh-duong", "thủ dầu một", "thu-dau-mot", "dĩ an", "di-an", "thuận an", "thuan-an",
+    "đồng nai", "dong nai", "dong-nai", "biên hòa", "bien hoa", "bien-hoa",
+    "nha trang", "nha-trang", "khánh hòa", "khanh hoa", "khanh-hoa",
+    "thừa thiên huế", "thua-thien-hue", "tp huế", "tp. huế", "tp-hue",
+    "quảng nam", "quang nam", "quang-nam", "hội an", "hoi an", "hoi-an", "tam kỳ", "tam ky", "tam-ky",
+    "điện bàn", "dien-ban", "đại lộc", "dai-loc", "duy xuyên", "duy-xuyen", "núi thành", "nui-thanh",
+    "nam phước", "nam-phuoc", "xuyên đông", "thăng bình", "thang-binh", "quế sơn", "que-son", "hiệp đức", "hiep duc", "hiep-duc",
+    "quy nhơn", "quy-nhon", "bình định", "binh-dinh", "vũng tàu", "vung-tau", "bà rịa", "ba-ria", "bàu lâm", "bình châu", "xuyên mộc",
+    "đà lạt", "da-lat", "lâm đồng", "lam-dong", "bảo lộc", "bao-loc", "nghệ an", "nghe-an", "tp vinh", "thanh hóa", "thanh hoa", "thanh-hoa",
+    "bắc ninh", "bac-ninh", "bắc giang", "bac-giang", "hưng yên", "hung-yen", "hải dương", "hai-duong",
+    "thái nguyên", "thai-nguyen", "nam định", "nam-dinh", "ninh bình", "ninh-binh",
+    "phú thọ", "phu-tho", "vĩnh phúc", "vinh-phuc", "quảng ninh", "quang-ninh", "hạ long", "ha-long",
+    "hà nam", "ha-nam", "thái bình", "thai-binh", "lào cai", "lao-cai", "sơn la", "son-la",
+    "quảng bình", "quang-binh", "đồng hới", "dong-hoi", "quảng trị", "quang-tri", "đông hà", "quảng ngãi", "quang-ngai", "phú yên", "phu-yen", "tuy hòa",
+    "gia lai", "gia-lai", "pleiku", "đắk lắk", "dak-lak", "buôn ma thuột", "kon tum", "kon-tum", "đắk nông", "dak-nong",
+    "ninh thuận", "ninh-thuan", "phan rang", "phan thiết", "phan-thiet", "bình thuận", "binh-thuan",
+    "tây ninh", "tay-ninh", "long an", "long-an", "bến lức", "ben-luc", "tân an", "tan-an",
+    "tiền giang", "tien-giang", "mỹ tho", "bến tre", "ben-tre", "vĩnh long", "vinh-long", "đồng tháp", "dong-thap", "cao lãnh",
+    "an giang", "an-giang", "long xuyên", "kiên giang", "kien-giang", "rạch giá", "phú quốc", "phu-quoc",
+    "cà mau", "ca-mau", "bạc liêu", "bac-lieu", "sóc trăng", "soc-trang", "hậu giang", "hau-giang", "trà vinh", "tra-vinh",
 ]
+
+DN_LOCAL_STREET_RE = re.compile(
+    r"\b(?:đường|duong|kiệt|kiet|hẻm|hem|ngõ|ngo|mặt\s*tiền|mt|phố|pho)\s+"
+    r"(?:hải\s*phòng|hai\s*phong|hà\s*nội|ha\s*noi|điện\s*biên\s*phủ|dien\s*bien\s*phu)\b",
+    flags=re.IGNORECASE,
+)
 
 ACTIVE_ALIASES = ["active", "1", "true", "hoat dong", "hoạt động", "2c", "online", "đang hoạt động", "công khai"]
 
@@ -130,14 +159,28 @@ DENTAL_RE = re.compile(
     flags=re.IGNORECASE,
 )
 
+MEDICAL_AESTHETIC_RE = re.compile(
+    r"(?:"
+    r"\bbác\s*sĩ\b|\bbac\s*si\b|\bbs\.\s*[a-zà-ỹ]|\bdr\.\s*[a-zà-ỹ]|\bdoctor\b|\by\s*sĩ\b|\bdược\s*sĩ\b|"
+    r"\bphòng\s*khám\b|\bphong\s*kham\b|\bđa\s*khoa\b|\bchuyên\s*khoa\b|\by\s*khoa\b|\bnhà\s*thuốc\b|\bclinic\b|"
+    r"\bthẩm\s*mỹ\b|\btham\s*my\b|\bphẫu\s*thuật\s*thẩm\s*mỹ\b|\bthẩm\s*mỹ\s*viện\b|\bviện\s*thẩm\s*mỹ\b|"
+    r"\bnâng\s*mũi\b|\bcắt\s*mí\b|\bhút\s*mỡ\b|\bfiller\b|\bbotox\b|\btiêm\s*meso\b|\bda\s*liễu\b|"
+    r"\bphun\s*xăm\b|\bđiêu\s*khắc\s*(?:chân|lông)\s*mày\b|\btriệt\s*lông\b|\btrẻ\s*hóa\s*da\b|"
+    r"\bbeauty\s*(?:spa|salon|clinic)\b"
+    r")",
+    flags=re.IGNORECASE,
+)
+
 DENTAL_URL_RE = re.compile(
     r"(?:nha-?khoa|rang-?ham-?mat|nieng-?rang|trong-?rang|boc-?rang|rang-?su|"
-    r"chinh-?nha|dental|dentist|implant|nha-?si|nho-?rang|tay-?trang-?rang)",
+    r"chinh-?nha|dental|dentist|implant|nha-?si|nho-?rang|tay-?trang-?rang|"
+    r"tham-?my|phong-?kham|bac-?si|benh-?vien|clinic|"
+    r"nha-?xuong|kho-?xuong|van-?phong|bat-dong-san-khac|nha-?kho|bonbanh\.com|raovat321\.com)",
     flags=re.IGNORECASE,
 )
 
 LANDMARK_RE = re.compile(
-    r"\b(?:gần|cách|đối\s*diện|sau\s*lưng|cạnh|bên\s*cạnh|kế\s*bên|khu\s*vực|ngay\s*cạnh)\s+[^.;\n]{0,60}",
+    r"\b(?:gần|sát|cách|đối\s*diện|sau\s*lưng|cạnh|bên\s*cạnh|kế\s*bên|khu\s*vực|ngay\s*cạnh)\s+[^.;\n]{0,65}",
     flags=re.IGNORECASE,
 )
 
@@ -147,17 +190,28 @@ EXCLUDED_COMMERCIAL_DOMAINS = (
     "mytour.vn", "booking.com", "agoda.com", "traveloka.com",
     "hagiakhanh.com.vn", "xedihoian.com", "hoianit.com", "danang43.vn", "tpro.com.vn", "hanamihotel.com",
     "vietnamworks.com", "topcv.vn", "thegioididong.com", "fptshop.com.vn", "dienmayxanh.com",
+    "bonbanh.com", "raovat321.com",
+)
+
+STRICT_B2B_RE = re.compile(
+    r"(?:\btnhh\b|\bcổ\s*phần\b|\bdoanh\s*nghiệp\b|\btập\s*đoàn\b|\bmã\s*số\s*thuế\b|\bgpkd\b|"
+    r"\bco\.?,?\s*ltd\b|\bjsc\b|\bcorp\b|\bholdings\b|"
+    r"\bnhà\s*xe\b|\bhãng\s*xe\b|\blimousine\b|\blogistics\b|"
+    r"\bxưởng\s*sản\s*xuất\b|\bnhà\s*phân\s*phối\b|\bnhà\s*xưởng\b|\bkho\s*xưởng\b|\bkho\s*nhà\s*xưởng\b|"
+    r"\bnhà\s*kho\b|\bkho\s*bãi\b|\bkhu\s*công\s*nghiệp\b|\bkcn\b|"
+    r"\bcho\s*thuê\s*văn\s*phòng\b|\btòa\s*nhà\s*văn\s*phòng\b|\bmặt\s*bằng\s*văn\s*phòng\b|"
+    r"\bcho\s*thuê\s*trường\s*học\b|\bcho\s*thuê\s*kho\b|\btòa\s*nhà\s*căn\s*hộ\s*cho\s*thuê\b|"
+    r"\bbơm\s*định\s*lượng\b|\bhóa\s*chất\b|\bgia\s*công\s*(?:cơ\s*khí|mặt\s*bích|inox)\b|"
+    r"\bthép\s*kéo\s*nguội\b|\bống\s*ruột\s*gà\b|\bcáp\s*điều\s*khiển\b|"
+    r"\btổng\s*đài\b|\bcskh\b|\bphòng\s*nhân\s*sự\b|\bphòng\s*kinh\s*doanh\b|\btuyển\s*dụng\b|"
+    r"\bsàn\s*bđs\b|\bsàn\s*giao\s*dịch\b|\bhọc\s*viện\b|\bacademy\b|\bđịa\s*ốc\b|\brealty\b|\bshowroom\b|"
+    r"\btop\s*\d+\s*(?:địa\s*chỉ|quán|tiệm|shop|công\s*ty|nhà\s*xe|spa|nail|thẩm\s*mỹ|cửa\s*hàng))",
+    flags=re.IGNORECASE,
 )
 
 HARD_CORP_RE = re.compile(
-    r"(?:\bcông\s*ty\b|\bcong\s*ty\b|\bcty\b|\btnhh\b|\bcổ\s*phần\b|\bdoanh\s*nghiệp\b|"
-    r"\btập\s*đoàn\b|\bmã\s*số\s*thuế\b|\bgpkd\b|\bco\.?,?\s*ltd\b|\bjsc\b|\bcorp\b|\bholdings\b|"
-    r"\bnhà\s*xe\b|\bhãng\s*xe\b|\blimousine\b|\bexpress\b|\blogistics\b|\btaxi\b|"
-    r"\bcơ\s*khí\b|\bmái\s*hiên\b|\bxưởng\s*sản\s*xuất\b|\bnhà\s*phân\s*phối\b|"
-    r"\btổng\s*đài\b|\bcskh\b|\bhotline\b|\bphòng\s*nhân\s*sự\b|\bphòng\s*kinh\s*doanh\b|"
-    r"\btuyển\s*dụng\b|\bchi\s*nhánh\b|\bbảng\s*giá\b|\bsàn\s*bđs\b|\bsàn\s*giao\s*dịch\b|"
-    r"\bhọc\s*viện\b|\bacademy\b|\bclinic\b|"
-    r"\btop\s*\d+\s*(?:địa\s*chỉ|quán|tiệm|shop|công\s*ty|nhà\s*xe|spa|nail|thẩm\s*mỹ|cửa\s*hàng))",
+    r"(?:\bcông\s*ty\b|\bcong\s*ty\b|\bcty\b|\bexpress\b|\btaxi\b|\bcơ\s*khí\b|\bmái\s*hiên\b|"
+    r"\bhotline\b|\bchi\s*nhánh\b|\bbảng\s*giá\b|\bđại\s*lý\b)",
     flags=re.IGNORECASE,
 )
 
@@ -170,10 +224,15 @@ VENUE_ENTITY_RE = re.compile(
 SHOP_AUTHOR_RE = re.compile(
     r"(?:\bexpress\b|\blimousine\b|\bnhà\s*xe\b|\bcơ\s*khí\b|\bmái\s*hiên\b|\bhouse\b|\bdress\b|"
     r"\bshop\b|\bstore\b|\bmart\b|\bboutique\b|\bbeauty\b|\bspa\b|\bnail\b|\bnails\b|\bsalon\b|"
-    r"\bstudio\b|\bclinic\b|\bacademy\b|\bthẩm\s*mỹ\b|\bnha\s*khoa\b|\bcông\s*ty\b|\bcty\b|"
+    r"\bstudio\b|\bclinic\b|\bacademy\b|\bthẩm\s*mỹ\b|\btham\s*my\b|\bnha\s*khoa\b|\bcông\s*ty\b|\bcty\b|"
     r"\btnhh\b|\bviệt\s*nam\b|\bvietnam\b|\bgroup\b|\bcenter\b|\btrung\s*tâm\b|\bcửa\s*hàng\b|"
     r"\btiệm\s|\bquán\s|\bbếp\s|\bcoffee\b|\bcafe\b|\bhotel\b|\bresort\b|\bcộng\s*đồng\b|"
-    r"\bsàn\s|\btập\s*đoàn\b|\bdoanh\s*nghiệp\b|\bdịch\s*vụ\b|\bxưởng\s|\bphòng\s*khám\b|"
+    r"\bsàn\s|\btập\s*đoàn\b|\bdoanh\s*nghiệp\b|\bdịch\s*vụ\b|\bxưởng\s|\bphòng\s*khám\b|\bbệnh\s*viện\b|"
+    r"\bbác\s*sĩ\b|\bbac\s*si\b|\bbs\.?\s|\bdr\.?\s|\bdoctor\b|\by\s*sĩ\b|\bdược\s*sĩ\b|\by\s*khoa\b|\bnhà\s*thuốc\b|"
+    r"\bbđs\b|\bbds[a-z0-9]*\b|bất\s*động\s*sản|bat\s*dong\s*san|\bmôi\s*giới\b|\bmoi\s*gioi\b|\bđất\s*xanh\b|\bdat\s*xanh\b|\bcenland\b|\bnovaland\b|\bvinhomes\b|\bsun\s*group\b|"
+    r"\blands?\b|lands?\d+|newlands?|\brealty\b|\bđịa\s*ốc\b|\bdia\s*oc\b|\boffice\b|5soffice|"
+    r"\bproperty\b|\binvest\b|\bhomes?\b|\bhousing\b|\bsales?\b|\bco\.?(?:\s|$)|\bltd\b|\bjsc\b|\bcorp\b|\bcompany\b|\bholdings?\b|\bteam\b|\bagency\b|"
+    r"\bvinfast\b|\bbmw\b|\blexus\b|\bgeely\b|\bbyd\b|\btoyota\b|\bhyundai\b|\bmazda\b|\bhonda\b|\bford\b|\bmercedes\b|\bkia\b|\bnissan\b|\bmitsubishi\b|\bvolvo\b|\baudi\b|\bporsche\b|\b3s\b|\bgreen\s*future\b|\bluxury\s*car\b|"
     r"\bauto\b|\bshowroom\b|\bgara\b|\bgarage\b|\bô\s*tô\b|\bo\s*to\b|\bxe\s*hơi\b|\bcars?\b|"
     r"\bmotors?\b|\bđại\s*lý\b|\bchợ\s*xe\b|\bthông\s*tin\s*liên\s*hệ\b|\btham\s*gia\s*từ\b)",
     flags=re.IGNORECASE,
@@ -207,30 +266,30 @@ PERSONAL_DEMAND_RE = re.compile(
 
 
 def is_dental_contact(text: str, snippet: str = "", author: str = "", source_url: str = "") -> bool:
-    """Loại bỏ hoàn toàn mọi liên hệ thuộc ngành Nha khoa / Răng hàm mặt."""
+    """Loại bỏ hoàn toàn mọi liên hệ thuộc ngành Nha khoa, Bác sĩ/Phòng khám, Thẩm mỹ viện."""
     url_low = (source_url or "").lower()
     if DENTAL_URL_RE.search(url_low):
         return True
 
     norm_auth = clean_unicode_text(author or "")
-    if DENTAL_RE.search(norm_auth):
+    if DENTAL_RE.search(norm_auth) or MEDICAL_AESTHETIC_RE.search(norm_auth):
         return True
 
     norm_snip = clean_unicode_text(snippet or "")
     snip_no_landmark = LANDMARK_RE.sub(" ", norm_snip)
-    if DENTAL_RE.search(snip_no_landmark):
+    if DENTAL_RE.search(snip_no_landmark) or MEDICAL_AESTHETIC_RE.search(snip_no_landmark):
         return True
 
     norm_text = clean_unicode_text(text or "")
     text_no_landmark = LANDMARK_RE.sub(" ", norm_text)
-    if DENTAL_RE.search(text_no_landmark):
+    if DENTAL_RE.search(text_no_landmark) or MEDICAL_AESTHETIC_RE.search(text_no_landmark):
         return True
 
     return False
 
 
 def is_company_contact(text: str, snippet: str, author: str = "", source_url: str = "") -> bool:
-    """Chỉ giữ SĐT cá nhân & bài nhu cầu; chặn hoàn toàn Nha khoa, tập đoàn/doanh nghiệp, nhà xe và chủ spa/nail quảng cáo."""
+    """Chỉ giữ SĐT cá nhân & bài nhu cầu; chặn hoàn toàn Nha khoa, Bác sĩ, Thẩm mỹ, doanh nghiệp, sàn BĐS/đại lý xe, kho xưởng."""
     if is_dental_contact(text, snippet, author, source_url):
         return True
 
@@ -242,8 +301,12 @@ def is_company_contact(text: str, snippet: str, author: str = "", source_url: st
     norm_snip = clean_unicode_text(snippet or "")
     norm_auth = clean_unicode_text(author or "")
 
-    # 1. Chặn tên tác giả là doanh nghiệp / nhà xe / shop / spa / nail / công ty
-    if norm_auth and (HARD_CORP_RE.search(norm_auth) or SHOP_AUTHOR_RE.search(norm_auth)):
+    # 1. Chặn tên tác giả là doanh nghiệp / nhà xe / đại lý ô tô / sàn BĐS / bác sĩ / shop / spa / nail
+    if norm_auth and (
+        STRICT_B2B_RE.search(norm_auth)
+        or HARD_CORP_RE.search(norm_auth)
+        or SHOP_AUTHOR_RE.search(norm_auth)
+    ):
         return True
 
     text_no_landmark = LANDMARK_RE.sub(" ", norm_text)
@@ -251,8 +314,11 @@ def is_company_contact(text: str, snippet: str, author: str = "", source_url: st
     first_lines = "\n".join(text_no_landmark.splitlines()[:2])
     is_chinh_chu = bool(re.search(r"\bchính\s*chủ\b|\bchinh\s*chu\b", norm_text))
 
-    # 2. Chặn tập đoàn, công ty, nhà xe, doanh nghiệp, tuyển dụng, bài Top 10...
-    # Nếu bài ghi rõ "chính chủ" (bán nhà/đất/cho thuê), bỏ qua các từ mô tả khu vực xung quanh như "công ty", "khách sạn", "trung tâm".
+    # 2. Chặn tuyệt đối doanh nghiệp B2B, kho xưởng, KCN, văn phòng, sàn BĐS, đại lý, tuyển dụng (không bỏ qua dù có chữ chính chủ)
+    if STRICT_B2B_RE.search(snip_no_landmark) or STRICT_B2B_RE.search(text_no_landmark):
+        return True
+
+    # 3. Chặn công ty, đại lý, địa điểm thương mại (nếu bài ghi rõ "chính chủ" nhà/đất cá nhân thì chỉ bỏ qua từ mô tả tiện ích ở dòng tiêu đề)
     if HARD_CORP_RE.search(snip_no_landmark):
         return True
     if not is_chinh_chu and (HARD_CORP_RE.search(first_lines) or VENUE_ENTITY_RE.search(first_lines)):
@@ -260,8 +326,7 @@ def is_company_contact(text: str, snippet: str, author: str = "", source_url: st
     if VENUE_ENTITY_RE.search(snip_no_landmark):
         return True
 
-    # 3. Riêng nhóm Spa / Nail / Thẩm mỹ / Xe ghép: CHỈ nhận bài nhu cầu của khách cá nhân,
-    # chặn mọi bài quảng cáo của chủ spa/nail/thẩm mỹ viện/tài xế/nhà xe.
+    # 4. Riêng nhóm Spa / Nail / Xe ghép: CHỈ nhận bài nhu cầu của khách cá nhân, chặn mọi quảng cáo chủ tiệm/tài xế
     topic_scope = f"{norm_auth}\n{first_lines}\n{snip_no_landmark}"
     if SERVICE_TOPIC_RE.search(topic_scope):
         if VENDOR_AD_RE.search(text_no_landmark) or VENDOR_AD_RE.search(snip_no_landmark):
@@ -338,7 +403,7 @@ def has_danang_signal(text: str) -> bool:
 
 
 def has_other_city_signal(text: str) -> bool:
-    low = clean_unicode_text(text or "").lower()
+    low = DN_LOCAL_STREET_RE.sub(" ", clean_unicode_text(text or "")).lower()
     return any(k in low for k in OTHER_CITY_KEYWORDS)
 
 
@@ -503,16 +568,30 @@ def extract_danang_phones_from_text(
         if only_personal and is_company_contact(f"{norm_hint}\n{norm_text}", snippet, author, source_url):
             continue
 
+        is_intercity_ride = bool(
+            re.search(
+                r"\b(?:xe\s*ghép|tiện\s*chuyến|đi\s*chung|cần\s*xe|tìm\s*xe|đặt\s*\d*\s*ghế)\b",
+                norm_text,
+                re.IGNORECASE,
+            )
+        )
         snippet_has_dn = has_danang_signal(snippet)
-        snippet_other = has_other_city_signal(snippet) and not snippet_has_dn
         hint_has_dn = has_danang_signal(norm_hint)
-        hint_other = has_other_city_signal(norm_hint) and not hint_has_dn
-        text_other = has_other_city_signal(norm_text) and not (snippet_has_dn or hint_has_dn)
+        url_other = has_other_city_signal(source_url)
+        auth_other = has_other_city_signal(author)
+        if is_intercity_ride:
+            snippet_other = has_other_city_signal(snippet) and not snippet_has_dn
+            hint_other = has_other_city_signal(norm_hint) and not hint_has_dn
+            text_other = has_other_city_signal(norm_text) and not (snippet_has_dn or hint_has_dn)
+        else:
+            snippet_other = has_other_city_signal(snippet)
+            hint_other = has_other_city_signal(norm_hint)
+            text_other = has_other_city_signal(norm_text)
 
         if only_danang:
-            if snippet_other or hint_other:
+            if snippet_other or hint_other or url_other or auth_other:
                 continue
-            if text_other and not has_danang_signal(source_url):
+            if text_other and (not is_intercity_ride or not has_danang_signal(source_url)):
                 continue
             if not (snippet_has_dn or overall_has_dn):
                 continue
@@ -522,6 +601,10 @@ def extract_danang_phones_from_text(
             district = detect_district(f"{norm_text} {norm_hint} {source_url}")
 
         contact_name = extract_contact_name(norm_text, snippet, author)
+        if only_danang and has_other_city_signal(contact_name):
+            continue
+        if only_personal and is_company_contact("", "", contact_name, ""):
+            continue
         address = extract_danang_address(norm_text, snippet, district)
 
         found[norm] = {

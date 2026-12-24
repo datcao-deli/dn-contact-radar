@@ -1,4 +1,5 @@
 import queue
+import re
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timezone, timedelta
@@ -594,23 +595,55 @@ def cleanup_invalid_phone_authors() -> int:
 
 
 def cleanup_out_of_province_phones() -> int:
-    """Xóa các SĐT ngoài tỉnh bị gán nhầm địa bàn Đà Nẵng (CHỈ xóa bản ghi chưa xuất, không đụng lịch sử Đã xuất)."""
+    """Xóa các SĐT CHƯA XUẤT bị dính ngoài tỉnh, doanh nghiệp/đại lý/sàn BĐS hoặc bác sĩ/nha khoa/thẩm mỹ (tuyệt đối không đụng Đã xuất)."""
     try:
-        from utils import has_other_city_signal
+        from utils import has_danang_signal, has_other_city_signal, is_company_contact, is_dental_contact
         with get_db() as db:
             rows = db.execute(
-                "SELECT id, location, source_url FROM phones "
-                "WHERE (status IS NULL OR status != 'Đã xuất') AND exported_at IS NULL"
+                "SELECT p.id, p.author, p.location, p.source_url, p.post_id, r.noi_dung_tho "
+                "FROM phones p LEFT JOIN raw_posts r ON p.post_id = r.id "
+                "WHERE (p.status IS NULL OR p.status != 'Đã xuất') "
+                "AND (p.exported_at IS NULL OR p.exported_at = '')"
             ).fetchall()
-            bad_ids = [
-                r["id"] for r in rows
-                if has_other_city_signal(r["location"] or "")
-                or (
-                    has_other_city_signal(r["source_url"] or "")
-                    and "da-nang" not in (r["source_url"] or "").lower()
-                    and "danang" not in (r["source_url"] or "").lower()
+            bad_ids = []
+            for r in rows:
+                auth = r["author"] or ""
+                loc = r["location"] or ""
+                url = r["source_url"] or ""
+                raw_txt = r["noi_dung_tho"] or ""
+                url_low = url.lower()
+                raw_clean = re.sub(r"^\s*Đà Nẵng\s*\n+", "", raw_txt, flags=re.IGNORECASE)
+                raw_clean = re.sub(
+                    r"\nĐịa chỉ:\s*(?:Quận\s+[^,\n]+,\s*|Huyện\s+[^,\n]+,\s*)?Đà Nẵng\b.*$",
+                    "",
+                    raw_clean,
+                    flags=re.IGNORECASE | re.DOTALL,
                 )
-            ]
+                is_national_portal = any(
+                    d in url_low for d in ("homedy.com", "nhadat247.com.vn", "nhadat.cafeland.vn", "batdongsan.vn")
+                )
+                missing_real_dn = (
+                    is_national_portal
+                    and bool(raw_clean.strip())
+                    and not has_danang_signal(f"{url}\n{raw_clean}")
+                )
+                if (
+                    "bonbanh.com" in url_low
+                    or "raovat321.com" in url_low
+                    or "nha-xuong" in url_low
+                    or "kho-xuong" in url_low
+                    or "van-phong" in url_low
+                    or "bat-dong-san-khac" in url_low
+                    or "nha-kho" in url_low
+                    or has_other_city_signal(auth)
+                    or has_other_city_signal(loc)
+                    or has_other_city_signal(url)
+                    or has_other_city_signal(raw_clean)
+                    or missing_real_dn
+                    or is_dental_contact(raw_clean, loc, auth, url)
+                    or is_company_contact(raw_clean, loc, auth, url)
+                ):
+                    bad_ids.append(r["id"])
             if not bad_ids:
                 return 0
             deleted = 0
@@ -620,7 +653,8 @@ def cleanup_out_of_province_phones() -> int:
                 cur = db.execute(f"DELETE FROM phones WHERE id IN ({placeholders})", chunk)
                 deleted += cur.rowcount or 0
             return deleted
-    except Exception:
+    except Exception as e:
+        print(f"⚠️ cleanup_out_of_province_phones lỗi: {e}", flush=True)
         return 0
 
 
