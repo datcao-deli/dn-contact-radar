@@ -247,7 +247,7 @@
   }
   .btn-ghost:hover { background: #fef3c7; color: var(--text); border-color: transparent; }
 
-  input[type="text"], input[type="number"], select, textarea {
+  input[type="text"], input[type="search"], input[type="number"], select, textarea {
     height: 38px;
     background: var(--surface);
     border: 1px solid #e5e0d5;
@@ -257,6 +257,8 @@
     color: var(--text);
     font-family: inherit;
     outline: none;
+    -webkit-appearance: none;
+    appearance: none;
     transition: border-color 0.15s ease, box-shadow 0.15s ease;
   }
   input:focus, select:focus, textarea:focus {
@@ -654,7 +656,7 @@
       </div>
 
       <div class="table-filters">
-        <input type="search" id="searchBox" name="radar_filter_q" autocomplete="off" spellcheck="false" placeholder="Tìm tên, SĐT..." oninput="applyFilters()" style="width:210px;">
+        <input type="search" id="searchBox" name="radar_filter_q" autocomplete="off" spellcheck="false" placeholder="Tìm tên, SĐT..." oninput="onSearchInput()" style="width:210px;">
         <select id="filterExported" onchange="applyFilters()" style="font-weight:700;">
           <option value="UNEXPORTED" selected>Chưa xuất (0)</option>
           <option value="EXPORTED">Đã xuất (0)</option>
@@ -966,7 +968,21 @@ function toggleIdOrder() {
   applyFilters(true);
 }
 
-function applyFilters() {
+let searchDebounceTimer = null;
+let tableRenderLimit = 500;
+
+function onSearchInput() {
+  clearTimeout(searchDebounceTimer);
+  searchDebounceTimer = setTimeout(() => applyFilters(true), 120);
+}
+
+function loadMoreRows() {
+  tableRenderLimit += 500;
+  renderTable();
+}
+
+function applyFilters(resetLimit) {
+  if (resetLimit) tableRenderLimit = 500;
   const q = document.getElementById("searchBox").value.toLowerCase().trim();
   const d = document.getElementById("filterDistrict").value;
   const expSel = document.getElementById("filterExported");
@@ -1018,6 +1034,15 @@ function formatPostTime(ts) {
   return `${m[3]}/${m[2]} ${m[4]}`;
 }
 
+function updatePageInfo() {
+  const shown = Math.min(filteredRecords.length, tableRenderLimit);
+  const selNote = selectedPhones.size > 0 ? ` · Đã chọn ${selectedPhones.size}` : "";
+  document.getElementById("pageInfo").textContent =
+    shown < filteredRecords.length
+      ? `Đang hiển thị ${shown.toLocaleString()} / ${filteredRecords.length.toLocaleString()} số (xuất Excel/CSV vẫn lấy đủ ${filteredRecords.length.toLocaleString()} số)${selNote}`
+      : `Hiển thị toàn bộ ${filteredRecords.length.toLocaleString()} số${selNote}`;
+}
+
 function renderTable() {
   const tbody = document.getElementById("phoneTableBody");
   const expMode = (document.getElementById("filterExported") || {}).value || "UNEXPORTED";
@@ -1037,7 +1062,8 @@ function renderTable() {
     return;
   }
 
-  tbody.innerHTML = filteredRecords.map((r, idx) => {
+  const slice = filteredRecords.slice(0, tableRenderLimit);
+  let rowsHtml = slice.map((r, idx) => {
     const checked = selectedPhones.has(r.phone) ? "checked" : "";
     const displayId = idSortDesc ? (filteredRecords.length - idx) : (idx + 1);
     const name = r.author && r.author.trim() ? r.author.trim() : "Cá nhân (Đà Nẵng)";
@@ -1058,15 +1084,18 @@ function renderTable() {
     </tr>`;
   }).join("");
 
-  const selNote = selectedPhones.size > 0 ? ` · Đã chọn ${selectedPhones.size}` : "";
-  document.getElementById("pageInfo").textContent =
-    `Hiển thị toàn bộ ${filteredRecords.length.toLocaleString()} số${selNote}`;
+  if (filteredRecords.length > tableRenderLimit) {
+    const rem = filteredRecords.length - tableRenderLimit;
+    rowsHtml += `<tr><td colspan="4" style="text-align:center; padding:16px;"><button class="btn" onclick="loadMoreRows()">Hiển thị thêm (+500 số · còn ${rem.toLocaleString()} số)</button></td></tr>`;
+  }
+  tbody.innerHTML = rowsHtml;
+  updatePageInfo();
 }
 
 function toggleRow(phone, checked) {
   if (checked) selectedPhones.add(phone);
   else selectedPhones.delete(phone);
-  renderTable();
+  updatePageInfo();
 }
 
 function toggleSelectAll(master) {
