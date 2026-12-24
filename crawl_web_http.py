@@ -55,6 +55,8 @@ OTO_EXCLUDED_PHONES = {"0904573739"}
 CAFELAND_EXCLUDED_PHONES = {"0942825711"}
 BATDONGSANVN_EXCLUDED_PHONES = {"0767875999", "0996161511", "0987901827"}
 HOMEDY_EXCLUDED_PHONES = {"0768283968", "0932682687"}
+NHADAT247_EXCLUDED_PHONES = {"0901415247", "0902679639"}
+RAOVAT321_EXCLUDED_PHONES = {"0898157809", "0370006105"}
 
 
 def _safe_date_str(y: int, mo: int, d: int, hh: int = 0, mm: int = 0) -> str:
@@ -785,6 +787,94 @@ class WebAndOSMPhoneCrawler:
         text_blob = f"Đà Nẵng\n{title}\n{desc}\nĐịa chỉ: {addr}\nLiên hệ {name}: " + " / ".join(raw_phones)
         return self._submit_web_contact(text_blob, addr, durl, name, FALLBACK_OLD_TS, "BĐS Đà Nẵng (Homedy)", label)
 
+    def _process_nhadat247_detail_url(self, durl: str, label: str = "") -> int:
+        resp = self.client.get(durl)
+        if resp.status_code != 200:
+            return 0
+        soup = BeautifulSoup(resp.text, "html.parser")
+        title = soup.title.string.strip() if soup.title and soup.title.string else ""
+        name_el = soup.select_one(".contact-name, .user-name, .name, .author")
+        name = clean_author_candidate(name_el.get_text(" ", strip=True)) if name_el else ""
+        desc_el = soup.select_one(".detail-content, .description, .content-detail, article")
+        desc = clean_unicode_text(desc_el.get_text("\n", strip=True)[:800]) if desc_el else clean_unicode_text(title)
+        raw_sources = re.findall(r'"Số điện thoại"\s*,\s*"value"\s*:\s*"([^"]+)"', resp.text)
+        for a in soup.select('a[href^="tel:"]'):
+            raw_sources.append(a.get("href", "") + " " + a.get_text(" ", strip=True))
+        raw_sources.extend(PHONE_RE.findall(desc))
+        seen = set()
+        raw_phones = []
+        for chunk in raw_sources:
+            for m in PHONE_RE.findall(chunk):
+                d = re.sub(r"\D+", "", m)
+                if d.startswith("84") and len(d) == 11:
+                    d = "0" + d[2:]
+                if d and len(d) == 10 and d not in NHADAT247_EXCLUDED_PHONES and d not in seen:
+                    seen.add(d)
+                    raw_phones.append(d)
+        if not raw_phones:
+            return 0
+        dist = detect_district(f"{title}\n{desc}")
+        addr = f"Quận {dist}, Đà Nẵng" if dist != "Đà Nẵng (Chung)" else "Đà Nẵng"
+        text_blob = f"Đà Nẵng\n{title}\n{desc}\nĐịa chỉ: {addr}\nLiên hệ {name}: " + " / ".join(raw_phones)
+        return self._submit_web_contact(text_blob, addr, durl, name, FALLBACK_OLD_TS, "BĐS Đà Nẵng (Nhadat247)", label)
+
+    def _process_raovat321_detail_url(self, durl: str, label: str = "") -> int:
+        resp = self.client.get(durl)
+        if resp.status_code != 200:
+            return 0
+        soup = BeautifulSoup(resp.text, "html.parser")
+        h1 = soup.select_one("h1")
+        title = clean_unicode_text(h1.get_text(" ", strip=True)) if h1 else (soup.title.string.strip() if soup.title and soup.title.string else "")
+        for tag in soup.select("script, style, nav, header, footer"):
+            tag.decompose()
+        body_text = clean_unicode_text(soup.get_text("\n", strip=True)[:1500])
+        name_el = soup.select_one(".author, .user-name, .contact-name")
+        name = clean_author_candidate(name_el.get_text(" ", strip=True)) if name_el else ""
+        seen = set()
+        raw_phones = []
+        for m in PHONE_RE.findall(body_text):
+            d = re.sub(r"\D+", "", m)
+            if d.startswith("84") and len(d) == 11:
+                d = "0" + d[2:]
+            if d and len(d) == 10 and d not in RAOVAT321_EXCLUDED_PHONES and d not in seen:
+                seen.add(d)
+                raw_phones.append(d)
+        if not raw_phones:
+            return 0
+        dist = detect_district(f"{title}\n{body_text}")
+        addr = f"Quận {dist}, Đà Nẵng" if dist != "Đà Nẵng (Chung)" else "Đà Nẵng"
+        text_blob = f"Đà Nẵng\n{title}\n{body_text[:700]}\nĐịa chỉ: {addr}\nLiên hệ {name}: " + " / ".join(raw_phones)
+        return self._submit_web_contact(text_blob, addr, durl, name, FALLBACK_OLD_TS, "Rao vặt Đà Nẵng (Raovat321)", label)
+
+    def _process_bonbanh_detail_url(self, durl: str, label: str = "") -> int:
+        resp = self.client.get(durl)
+        if resp.status_code != 200:
+            return 0
+        soup = BeautifulSoup(resp.text, "html.parser")
+        title = soup.title.string.strip() if soup.title and soup.title.string else ""
+        name_el = soup.select_one(".cname, .contact-txt .cname")
+        name = clean_author_candidate(name_el.get_text(" ", strip=True)) if name_el else ""
+        desc_el = soup.select_one(".des_txt, .car_des, .box_car_detail")
+        desc = clean_unicode_text(desc_el.get_text("\n", strip=True)[:700]) if desc_el else clean_unicode_text(title)
+        raw_sources = re.findall(r'data-idx\d+=["\']([^"\']+)["\']', resp.text)
+        raw_sources.extend(PHONE_RE.findall(desc))
+        seen = set()
+        raw_phones = []
+        for chunk in raw_sources:
+            for m in PHONE_RE.findall(chunk):
+                d = re.sub(r"\D+", "", m)
+                if d.startswith("84") and len(d) == 11:
+                    d = "0" + d[2:]
+                if d and len(d) == 10 and d not in seen:
+                    seen.add(d)
+                    raw_phones.append(d)
+        if not raw_phones:
+            return 0
+        dist = detect_district(f"{title}\n{desc}")
+        addr = f"Quận {dist}, Đà Nẵng" if dist != "Đà Nẵng (Chung)" else "Đà Nẵng"
+        text_blob = f"Đà Nẵng\n{title}\n{desc}\nĐịa chỉ: {addr}\nLiên hệ {name}: " + " / ".join(raw_phones)
+        return self._submit_web_contact(text_blob, addr, durl, name, FALLBACK_OLD_TS, "Xe cá nhân ĐN (Bonbanh)", label)
+
     def _extract_portal_roots(self, list_urls: List[str], domain: str, extra_defaults: List[str]) -> List[str]:
         roots: List[str] = []
         seen = set()
@@ -814,6 +904,12 @@ class WebAndOSMPhoneCrawler:
             return f"{root_url.rstrip('/')}/trang-{page}"
         if page_mode == "p_path":
             return f"{root_url.rstrip('/')}/p{page}"
+        if page_mode == "bonbanh_page":
+            return f"{root_url.rstrip('/')}/page,{page}"
+        if page_mode == "htm_p":
+            if root_url.endswith(".htm"):
+                return f"{root_url[:-4]}/p{page}.htm"
+            return f"{root_url.rstrip('/')}/p{page}.htm"
         if page_mode == "rongbay_trang":
             if root_url.endswith(".html"):
                 return f"{root_url[:-5]}-trang{page}.html"
@@ -849,6 +945,8 @@ class WebAndOSMPhoneCrawler:
         ordered_roots = list(roots)
         if len(ordered_roots) > 1:
             random.shuffle(ordered_roots)
+        if len(ordered_roots) > 8:
+            ordered_roots = ordered_roots[:8]
 
         for root in ordered_roots:
             if is_scan_budget_exhausted(session_start):
@@ -926,7 +1024,7 @@ class WebAndOSMPhoneCrawler:
 
                     new_on_page = []
                     for item in raw_found:
-                        full = f"{rel_prefix}{item}" if rel_prefix and item.startswith("/") else item
+                        full = f"{rel_prefix.rstrip('/')}/{item.lstrip('/')}" if (rel_prefix and not item.startswith("http")) else item
                         if full not in seen_links and not is_dental_contact("", "", "", full):
                             seen_links.add(full)
                             new_on_page.append(full)
@@ -1332,6 +1430,65 @@ class WebAndOSMPhoneCrawler:
             page_mode="p_path",
         )
 
+    def quet_nhadat247_list(self, list_urls: List[str], session_start: float = 0.0) -> int:
+        roots = self._extract_portal_roots(
+            list_urls,
+            "nhadat247.com.vn",
+            [
+                "https://nhadat247.com.vn/ban-nha-dat-da-nang.htm",
+                "https://nhadat247.com.vn/cho-thue-nha-dat-da-nang.htm",
+            ],
+        )
+        return self._scan_portal_unlimited(
+            roots=roots,
+            portal_tag="NHADAT247",
+            link_regex=r'href=["\'](/[^"\']+-pid\d+\.html)["\']',
+            process_fn=self._process_nhadat247_detail_url,
+            session_start=session_start,
+            rel_prefix="https://nhadat247.com.vn",
+            max_fresh_per_root=25,
+            max_pages_per_root=5,
+            max_skip_pages=15,
+            page_mode="htm_p",
+        )
+
+    def quet_raovat321_list(self, list_urls: List[str], session_start: float = 0.0) -> int:
+        roots = self._extract_portal_roots(
+            list_urls,
+            "raovat321.com",
+            ["https://raovat321.com/da-nang"],
+        )
+        return self._scan_portal_unlimited(
+            roots=roots,
+            portal_tag="RAOVAT321",
+            link_regex=r'href=["\'](/(?:bat-dong-san|do-dung|xe-co|dich-vu|dien-tu|thoi-trang)/[a-z0-9-]{18,})["\']',
+            process_fn=self._process_raovat321_detail_url,
+            session_start=session_start,
+            rel_prefix="https://raovat321.com",
+            max_fresh_per_root=25,
+            max_pages_per_root=5,
+            max_skip_pages=10,
+        )
+
+    def quet_bonbanh_list(self, list_urls: List[str], session_start: float = 0.0) -> int:
+        roots = self._extract_portal_roots(
+            list_urls,
+            "bonbanh.com",
+            ["https://bonbanh.com/oto-da-nang"],
+        )
+        return self._scan_portal_unlimited(
+            roots=roots,
+            portal_tag="BONBANH",
+            link_regex=r'href=["\'](xe-[a-z0-9-]+-\d+)["\']',
+            process_fn=self._process_bonbanh_detail_url,
+            session_start=session_start,
+            rel_prefix="https://bonbanh.com/",
+            max_fresh_per_root=25,
+            max_pages_per_root=5,
+            max_skip_pages=10,
+            page_mode="bonbanh_page",
+        )
+
     def quet_osm_danang(self) -> int:
         return 0
 
@@ -1480,6 +1637,9 @@ class WebAndOSMPhoneCrawler:
             tong_moi = 0
             portal_tasks = [
                 self.quet_homedy_list,
+                self.quet_nhadat247_list,
+                self.quet_raovat321_list,
+                self.quet_bonbanh_list,
                 self.quet_batdongsanvn_list,
                 self.quet_cafeland_list,
                 self.quet_phongtro123_list,
@@ -1491,7 +1651,7 @@ class WebAndOSMPhoneCrawler:
                 self.quet_thuephongtro_list,
             ]
             random.shuffle(portal_tasks)
-            with ThreadPoolExecutor(max_workers=4) as pool:
+            with ThreadPoolExecutor(max_workers=6) as pool:
                 futures = [pool.submit(fn, web_urls, session_start) for fn in portal_tasks]
                 for fut in as_completed(futures):
                     try:
