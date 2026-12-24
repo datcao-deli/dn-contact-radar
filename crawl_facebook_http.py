@@ -6,7 +6,7 @@ import sys
 import time
 import urllib.parse
 from datetime import datetime
-from typing import Dict, List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import requests
 from bs4 import BeautifulSoup
@@ -19,7 +19,13 @@ except ImportError:
 
 import config
 from crawler_service import is_scan_budget_exhausted
-from utils import create_http_client, extract_danang_phones_from_text, is_dental_contact
+from utils import (
+    create_http_client,
+    extract_danang_phones_from_text,
+    has_danang_signal,
+    has_other_city_signal,
+    is_dental_contact,
+)
 
 try:
     sys.stdout.reconfigure(line_buffering=True)
@@ -46,8 +52,8 @@ def extract_group_slug(raw_item: str) -> str:
 
 def extract_public_group_posts(html_str: str, base_group_url: str) -> Tuple[List[Dict[str, str]], bool]:
     """
-    Trích xuất bài viết từ HTML SSR công khai của nhóm Facebook (comet_sections).
-    Không sử dụng cookie/đăng nhập; trả về (posts, is_login_gated).
+    Trích xuất bài viết và bình luận đính kèm từ HTML SSR của Facebook (comet_sections).
+    Trả về (items, is_login_gated).
     """
     if not html_str:
         return [], False
@@ -58,7 +64,9 @@ def extract_public_group_posts(html_str: str, base_group_url: str) -> Tuple[List
 
     for s in soup.find_all("script", {"type": "application/json"}):
         txt = s.string or ""
-        if "post_id" not in txt or "message" not in txt:
+        if "post_id" not in txt and "comment_rendering_instance" not in txt and "display_comments" not in txt:
+            continue
+        if "message" not in txt and "\"body\"" not in txt:
             continue
         try:
             data = json.loads(txt)
@@ -79,11 +87,6 @@ def extract_public_group_posts(html_str: str, base_group_url: str) -> Tuple[List
                                 t = m["text"].strip()
                                 if t not in msg_parts:
                                     msg_parts.append(t)
-                            b = o.get("body")
-                            if isinstance(b, dict) and isinstance(b.get("text"), str) and b["text"].strip():
-                                t = b["text"].strip()
-                                if t not in msg_parts:
-                                    msg_parts.append(t)
                             for v in o.values():
                                 if isinstance(v, (dict, list)):
                                     find_msgs(v)
@@ -91,7 +94,7 @@ def extract_public_group_posts(html_str: str, base_group_url: str) -> Tuple[List
                             for v in o:
                                 find_msgs(v)
 
-                    find_msgs(cs)
+                    find_msgs(cs.get("content") or cs)
 
                     actor = ""
 
@@ -156,7 +159,56 @@ def extract_public_group_posts(html_str: str, base_group_url: str) -> Tuple[List
                             "text": combined_msg,
                             "url": plink,
                             "time": pub_time,
+                            "is_comment": False,
+                            "parent_text": "",
                         }
+
+                    # Trích xuất bình luận đính kèm trong comet_sections.feedback (giữ đúng tên người bình luận)
+                    def find_comments(o):
+                        if isinstance(o, dict):
+                            body = o.get("body")
+                            auth = o.get("author")
+                            if (
+                                isinstance(body, dict)
+                                and isinstance(body.get("text"), str)
+                                and body["text"].strip()
+                                and isinstance(auth, dict)
+                                and isinstance(auth.get("name"), str)
+                                and auth["name"].strip()
+                            ):
+                                c_txt = body["text"].strip()
+                                c_auth = auth["name"].strip()
+                                cid = str(o.get("legacy_fbid") or o.get("id") or abs(hash((pid, c_auth, c_txt))))
+                                key = f"{pid}#c_{cid}"
+                                if key not in posts_by_id:
+                                    c_ts = o.get("created_time")
+                                    c_time_str = ""
+                                    if isinstance(c_ts, int):
+                                        try:
+                                            c_time_str = datetime.fromtimestamp(c_ts).strftime("%Y-%m-%d %H:%M:%S")
+                                        except Exception:
+                                            c_time_str = ""
+                                    sep = "&" if "?" in plink else "?"
+                                    c_url = f"{plink}{sep}comment_id={cid}" if cid.isdigit() else plink
+                                    posts_by_id[key] = {
+                                        "post_id": key,
+                                        "group_title": group_title,
+                                        "author": c_auth,
+                                        "text": c_txt,
+                                        "url": c_url,
+                                        "time": c_time_str,
+                                        "is_comment": True,
+                                        "parent_text": combined_msg[:260],
+                                    }
+                            for v in o.values():
+                                if isinstance(v, (dict, list)):
+                                    find_comments(v)
+                        elif isinstance(o, list):
+                            for v in o:
+                                find_comments(v)
+
+                    find_comments(cs.get("feedback") or cs)
+
                 for v in obj.values():
                     if isinstance(v, (dict, list)):
                         walk(v)
@@ -179,9 +231,113 @@ def extract_public_group_posts(html_str: str, base_group_url: str) -> Tuple[List
     return [], is_gated
 
 
+def extract_mbasic_group_posts(html_str: str, base_group_url: str) -> List[Dict[str, str]]:
+    """Trích xuất bài viết từ HTML mbasic.facebook.com khi chạy kèm cookie acc phụ."""
+    if not html_str:
+        return []
+    soup = BeautifulSoup(html_str, "html.parser")
+    group_title = soup.title.string.strip() if soup.title and soup.title.string else ""
+    posts: List[Dict[str, str]] = []
+    seen_urls = set()
+    for art in soup.select("article, div[role='article']"):
+        txt = art.get_text("\n", strip=True)
+        if not txt or len(txt) < 15:
+            continue
+        author_el = art.select_one("h3 a, strong a, h3, strong")
+        author = author_el.get_text(" ", strip=True)[:60] if author_el else "Thành viên Facebook"
+        plink = base_group_url
+        for a in art.select("a[href]"):
+            href = a.get("href") or ""
+            if "/permalink/" in href or "story_fbid=" in href or "/posts/" in href:
+                plink = urllib.parse.urljoin("https://www.facebook.com", href.split("&")[0])
+                break
+        if plink in seen_urls:
+            continue
+        seen_urls.add(plink)
+        posts.append({
+            "post_id": plink,
+            "group_title": group_title,
+            "author": author,
+            "text": txt[:2000],
+            "url": plink,
+            "time": "",
+            "is_comment": False,
+            "parent_text": "",
+        })
+    return posts
+
+
+def extract_mbasic_post_comments(
+    html_str: str,
+    post_url: str,
+    group_title: str = "",
+    parent_text: str = "",
+) -> Tuple[List[Dict[str, str]], Optional[str]]:
+    """Trích xuất danh sách bình luận + link trang bình luận kế tiếp từ trang bài viết mbasic.facebook.com."""
+    if not html_str:
+        return [], None
+    soup = BeautifulSoup(html_str, "html.parser")
+    comments: List[Dict[str, str]] = []
+    seen = set()
+
+    # Mỗi bình luận trên mbasic nằm trong div có id dạng số (comment_id) kèm thẻ h3 chứa tên người bình luận
+    for div in soup.find_all("div", id=re.compile(r"^\d{6,}$")):
+        cid = div.get("id", "")
+        h3 = div.find("h3")
+        if not h3:
+            continue
+        author = h3.get_text(" ", strip=True)[:60]
+        if not author:
+            continue
+        parts: List[str] = []
+        for child in div.find_all("div", recursive=False):
+            t = child.get_text(" ", strip=True)
+            if not t or t == author:
+                continue
+            # Bỏ thanh hành động (Thích · Trả lời · Báo cáo)
+            if re.fullmatch(r"(?:Thích|Like|Trả lời|Reply|Báo cáo|Report|Thêm|More|·|\d+\s*(?:giờ|phút|ngày|tuần|h|m|d)|\s)+", t, flags=re.I):
+                continue
+            parts.append(t)
+        c_txt = "\n".join(parts).strip()
+        if not c_txt:
+            full = div.get_text("\n", strip=True)
+            c_txt = full.replace(author, "", 1).strip()
+        if not c_txt or len(c_txt) < 4:
+            continue
+        sig = (cid, author, c_txt[:80])
+        if sig in seen:
+            continue
+        seen.add(sig)
+        sep = "&" if "?" in post_url else "?"
+        c_url = f"{post_url}{sep}comment_id={cid}"
+        comments.append({
+            "post_id": f"{post_url}#c_{cid}",
+            "group_title": group_title,
+            "author": author,
+            "text": c_txt[:1500],
+            "url": c_url,
+            "time": "",
+            "is_comment": True,
+            "parent_text": parent_text[:260],
+        })
+
+    next_url: Optional[str] = None
+    for a in soup.find_all("a", href=True):
+        label = a.get_text(" ", strip=True).lower()
+        if any(k in label for k in ("xem thêm bình luận", "view more comments", "bình luận trước", "previous comments")):
+            next_url = urllib.parse.urljoin("https://mbasic.facebook.com", a["href"])
+            break
+    return comments, next_url
+
+
+def _to_mbasic_url(url: str) -> str:
+    return re.sub(r"^https?://(?:www|web|m)\.facebook\.com", "https://mbasic.facebook.com", url, flags=re.I)
+
+
 class FacebookPublicPhoneCrawler:
     def __init__(self):
         self.client = create_http_client(timeout=15, cookie_store=False)
+        self._scanned_comment_urls: set = set()
 
     def gui_bai_viet_ve_backend(
         self,
@@ -215,29 +371,142 @@ class FacebookPublicPhoneCrawler:
             print(f"⚠️ Lỗi gửi dữ liệu về Backend ({BACKEND_API_URL}): {e}")
             return {"status": "err", "added_phones": 0}
 
-    def quet_nhom_cong_khai(self, group_raw: str) -> Tuple[int, int]:
+    def _submit_fb_item(self, item: Dict[str, str], slug: str) -> Tuple[int, int]:
+        is_comment = bool(item.get("is_comment"))
+        parent_text = item.get("parent_text") or ""
+        gtitle = item.get("group_title") or slug
+        parent_ctx = f"{gtitle} {slug} {parent_text}"
+        # Nếu bài gốc/nhóm ở Đà Nẵng (không phải tỉnh khác), bình luận ngắn ("0905... ib") được kế thừa ngữ cảnh Đà Nẵng
+        dn_prefix = "Đà Nẵng " if (has_danang_signal(parent_ctx) and not has_other_city_signal(parent_text)) else ""
+        ctx_hint = f"{dn_prefix}{gtitle} {slug} {parent_text[:160]}".strip()
+
+        phones = extract_danang_phones_from_text(
+            text=item["text"],
+            source_label="Facebook Comment" if is_comment else "Facebook Group",
+            source_url=item["url"],
+            author=item["author"],
+            context_hint=ctx_hint,
+            only_danang=True,
+        )
+        if not phones:
+            return 0, 0
+
+        tag = f"[{gtitle} · Bình luận]" if is_comment else f"[{gtitle}]"
+        body_to_save = f"{dn_prefix}{tag}\n{item['text']}".strip()
+        res = self.gui_bai_viet_ve_backend(
+            text=body_to_save,
+            source_ref=f"{slug} (bình luận)" if is_comment else slug,
+            post_url=item["url"],
+            author=item["author"],
+            created_time=item.get("time") or "2000-01-01 00:00:00",
+        )
+        added = int(res.get("added_phones", 0))
+        if added > 0:
+            nums = ", ".join(x["phone"] for x in phones)
+            icon = "💬 ✅" if is_comment else "✅"
+            kind = "từ bình luận" if is_comment else "mới"
+            print(f"  {icon} +{added} SĐT {kind} ({nums}) | {item['author']} | {item['url']}")
+        return added, 1
+
+    def quet_binh_luan_bai_viet(
+        self,
+        post: Dict[str, str],
+        slug: str,
+        fb_cookie: str = "",
+        max_pages: int = 3,
+    ) -> Tuple[int, int]:
+        post_url = (post.get("url") or "").strip()
+        if not post_url or post_url in self._scanned_comment_urls:
+            return 0, 0
+        if not any(seg in post_url for seg in ("/posts/", "/permalink/", "story_fbid=")):
+            return 0, 0
+
+        if len(self._scanned_comment_urls) >= 600:
+            self._scanned_comment_urls.clear()
+        self._scanned_comment_urls.add(post_url)
+
+        req_headers = {"Cookie": fb_cookie} if fb_cookie else None
+        added_total = 0
+        matched_total = 0
+        gtitle = post.get("group_title") or slug
+        parent_text = post.get("text") or ""
+
+        # 1. Nếu có cookie -> đọc đầy đủ các trang bình luận qua mbasic.facebook.com
+        if fb_cookie:
+            cur_url: Optional[str] = _to_mbasic_url(post_url)
+            for _ in range(max_pages):
+                if not cur_url:
+                    break
+                try:
+                    resp = self.client.get(cur_url, headers=req_headers)
+                    if resp.status_code != 200 or not resp.text:
+                        break
+                    comments, next_url = extract_mbasic_post_comments(resp.text, post_url, gtitle, parent_text)
+                    for c_item in comments:
+                        a, m = self._submit_fb_item(c_item, slug)
+                        added_total += a
+                        matched_total += m
+                    cur_url = next_url if next_url != cur_url else None
+                    if cur_url:
+                        time.sleep(0.4)
+                except Exception:
+                    break
+            return added_total, matched_total
+
+        # 2. Không có cookie -> thử đọc bình luận SSR nhúng trong trang chi tiết bài viết công khai
+        try:
+            resp = self.client.get(post_url)
+            if resp.status_code == 200 and resp.text:
+                items, _ = extract_public_group_posts(resp.text, f"https://www.facebook.com/groups/{slug}/")
+                for c_item in items:
+                    if not c_item.get("is_comment"):
+                        continue
+                    if not c_item.get("parent_text"):
+                        c_item["parent_text"] = parent_text[:260]
+                    a, m = self._submit_fb_item(c_item, slug)
+                    added_total += a
+                    matched_total += m
+        except Exception:
+            pass
+        return added_total, matched_total
+
+    def quet_nhom_cong_khai(self, group_raw: str, fb_cookie: str = "") -> Tuple[int, int]:
         slug = extract_group_slug(group_raw)
         if not slug:
             return 0, 0
 
         base_url = f"https://www.facebook.com/groups/{slug}/"
-        print(f"\n🚀 [NHÓM FB CÔNG KHAI] Đang quét: {slug}")
+        mode_tag = "NHÓM FB (COOKIE)" if fb_cookie else "NHÓM FB CÔNG KHAI"
+        print(f"\n🚀 [{mode_tag}] Đang quét bài & bình luận: {slug}")
         seen_urls = set()
         new_phones_total = 0
         matched_posts_total = 0
+        req_headers = {"Cookie": fb_cookie} if fb_cookie else None
+        urls_to_try = (
+            (f"{base_url}?sorting_setting=CHRONOLOGICAL", f"https://mbasic.facebook.com/groups/{slug}")
+            if fb_cookie
+            else (f"{base_url}?sorting_setting=CHRONOLOGICAL",)
+        )
+        posts_for_comments: List[Dict[str, str]] = []
+        max_comment_posts = 12 if fb_cookie else 5
 
-        for view_url in (f"{base_url}?sorting_setting=CHRONOLOGICAL",):
+        for view_url in urls_to_try:
             try:
-                resp = self.client.get(view_url)
+                resp = self.client.get(view_url, headers=req_headers) if req_headers else self.client.get(view_url)
                 if resp.status_code != 200 or not resp.text:
                     continue
 
-                posts, is_gated = extract_public_group_posts(resp.text, base_url)
+                if "mbasic.facebook.com" in view_url:
+                    posts = extract_mbasic_group_posts(resp.text, base_url)
+                    is_gated = not posts and ("login" in resp.text[:4000].lower())
+                else:
+                    posts, is_gated = extract_public_group_posts(resp.text, base_url)
+
                 if is_gated and not posts:
-                    if "CHRONOLOGICAL" in view_url:
-                        print(f"  🔒 Nhóm '{slug}' yêu cầu đăng nhập hoặc riêng tư — bỏ qua (không vượt rào).")
+                    if not fb_cookie:
+                        print(f"  🔒 Nhóm '{slug}' yêu cầu đăng nhập — cần nhập FB Cookie trong Nguồn & Nhật ký.")
                         return 0, 0
-                    break
+                    continue
 
                 posts.sort(key=lambda item: item.get("time") or "", reverse=True)
 
@@ -246,35 +515,23 @@ class FacebookPublicPhoneCrawler:
                         continue
                     seen_urls.add(p["url"])
 
-                    phones = extract_danang_phones_from_text(
-                        text=p["text"],
-                        source_label="Facebook Group",
-                        source_url=p["url"],
-                        author=p["author"],
-                        context_hint=f"{p.get('group_title', '')} {slug}",
-                        only_danang=True,
-                    )
-                    if not phones:
-                        continue
-
-                    matched_posts_total += 1
-                    res = self.gui_bai_viet_ve_backend(
-                        text=f"[{p.get('group_title') or slug}]\n{p['text']}",
-                        source_ref=slug,
-                        post_url=p["url"],
-                        author=p["author"],
-                        created_time=p["time"] or "2000-01-01 00:00:00",
-                    )
-                    added = int(res.get("added_phones", 0))
+                    added, matched = self._submit_fb_item(p, slug)
                     new_phones_total += added
-                    if added > 0:
-                        nums = ", ".join(x["phone"] for x in phones)
-                        print(f"  ✅ +{added} SĐT mới ({nums}) | {p['author']} | {p['url']}")
+                    matched_posts_total += matched
+
+                    # Gom các bài viết chính (kể cả bài hỏi không chứa SĐT) để mở đọc bình luận bên dưới
+                    if not p.get("is_comment") and len(posts_for_comments) < max_comment_posts:
+                        posts_for_comments.append(p)
             except Exception as e:
                 print(f"  ⚠️ Lỗi quét {slug}: {e}")
 
+        for p in posts_for_comments:
+            c_added, c_matched = self.quet_binh_luan_bai_viet(p, slug, fb_cookie=fb_cookie, max_pages=3)
+            new_phones_total += c_added
+            matched_posts_total += c_matched
+
         if matched_posts_total == 0:
-            print(f"  ℹ️ Không tìm thấy bài mới chứa SĐT Đà Nẵng tại {slug}.")
+            print(f"  ℹ️ Không tìm thấy bài hoặc bình luận mới chứa SĐT Đà Nẵng tại {slug}.")
         return new_phones_total, matched_posts_total
 
     def fetch_public_post_text(self, url: str) -> Tuple[str, str]:
@@ -410,35 +667,73 @@ class FacebookPublicPhoneCrawler:
 
     def chay(self):
         print("=" * 65)
-        print("🚀 KHỞI ĐỘNG BOT FACEBOOK CÔNG KHAI (KHÔNG GIỚI HẠN BÀI)")
+        print("🚀 KHỞI ĐỘNG BOT FACEBOOK ĐÀ NẴNG (BÀI VIẾT + BÌNH LUẬN + XOAY CHIỀU NHÓM)")
         print(f"📡 Backend Endpoint: {BACKEND_API_URL}")
-        print("🔓 Chế độ: Chỉ quét nhóm công khai & kết quả index (không dùng cookie/không vượt rào)")
+        print("🔓 Chế độ: Tự động xoay chiều & xáo trộn nhóm mỗi vòng (hỗ trợ Cookie acc phụ nếu đã cấu hình)")
         print("=" * 65)
 
         session_start = time.time()
         pass_idx = 0
+        productive_slugs: List[str] = []
         while not is_scan_budget_exhausted(session_start):
             pass_idx += 1
             sources = config.load_crawler_sources()
             groups = sources.get("fb_groups") or config.DEFAULT_FB_GROUPS
+            fb_cookie = (sources.get("fb_cookie") or os.getenv("FB_COOKIE") or "").strip()
             dorks = sources.get("fb_dorks") or config.DEFAULT_FB_DORKS
             enable_ddgs = bool(sources.get("enable_ddgs_search", True))
+
+            # Xoay chiều (thuận/ngược xen kẽ + dịch điểm bắt đầu + xáo trộn ngẫu nhiên) để không cào lặp thứ tự cũ
+            raw_slugs: List[str] = []
+            seen_init = set()
+            for grp in groups:
+                sl = extract_group_slug(grp)
+                if sl and sl not in seen_init:
+                    seen_init.add(sl)
+                    raw_slugs.append(sl)
+
+            if pass_idx % 2 == 0:
+                raw_slugs.reverse()
+            if raw_slugs:
+                offset = ((pass_idx - 1) * 11) % len(raw_slugs)
+                raw_slugs = raw_slugs[offset:] + raw_slugs[:offset]
+            random.shuffle(raw_slugs)
+
+            # Đưa xen kẽ tối đa 5 nhóm vừa ra số ở vòng trước để duy trì luồng mới mà vẫn xoay vòng hết nhóm
+            hot = [s for s in productive_slugs if s in seen_init]
+            random.shuffle(hot)
+            ordered_slugs: List[str] = []
+            rest = [s for s in raw_slugs if s not in set(hot[:5])]
+            for idx_r, s in enumerate(rest):
+                if idx_r < len(hot[:5]):
+                    ordered_slugs.append(hot[idx_r])
+                ordered_slugs.append(s)
+            for s in hot[:5]:
+                if s not in ordered_slugs:
+                    ordered_slugs.append(s)
+
+            preview = ", ".join(ordered_slugs[:4])
+            print(f"\n🔀 [XOAY CHIỀU NHÓM FB] Vòng #{pass_idx}: xáo trộn {len(ordered_slugs)} nhóm (mở đầu: {preview}...)")
 
             tong_sdt_moi = 0
             tong_bai_match = 0
             scanned_slugs = set()
 
-            for grp in groups:
+            for slug in ordered_slugs:
                 if is_scan_budget_exhausted(session_start):
                     break
-                slug = extract_group_slug(grp)
-                if not slug or slug in scanned_slugs:
+                if slug in scanned_slugs:
                     continue
                 scanned_slugs.add(slug)
-                new_p, posts_cnt = self.quet_nhom_cong_khai(slug)
+                new_p, posts_cnt = self.quet_nhom_cong_khai(slug, fb_cookie=fb_cookie)
                 tong_sdt_moi += new_p
                 tong_bai_match += posts_cnt
-                time.sleep(1.0)
+                if new_p > 0 or posts_cnt > 0:
+                    if slug not in productive_slugs:
+                        productive_slugs.append(slug)
+                        if len(productive_slugs) > 30:
+                            productive_slugs.pop(0)
+                time.sleep(0.8)
 
             if enable_ddgs and not is_scan_budget_exhausted(session_start):
                 new_p, posts_cnt = self.quet_search_cong_khai(
@@ -448,7 +743,7 @@ class FacebookPublicPhoneCrawler:
                 tong_bai_match += posts_cnt
 
             print(
-                f"\n🔄 Xong vòng Facebook #{pass_idx} ({tong_sdt_moi} SĐT mới / {tong_bai_match} bài)."
+                f"\n🔄 Xong vòng Facebook #{pass_idx} ({tong_sdt_moi} SĐT mới / {tong_bai_match} bài & bình luận)."
             )
             if is_scan_budget_exhausted(session_start):
                 break

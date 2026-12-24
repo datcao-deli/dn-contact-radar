@@ -33,6 +33,7 @@ class ImportLinesIn(BaseModel):
 
 class CrawlerSourcesIn(BaseModel):
     fb_groups: Optional[List[str]] = None
+    fb_cookie: Optional[str] = None
     fb_dorks: Optional[List[str]] = None
     threads_queries: Optional[List[str]] = None
     web_urls: Optional[List[str]] = None

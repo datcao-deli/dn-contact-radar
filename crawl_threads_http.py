@@ -18,7 +18,13 @@ except ImportError:
 
 import config
 from crawler_service import is_scan_budget_exhausted
-from utils import create_http_client, extract_danang_phones_from_text, is_dental_contact
+from utils import (
+    create_http_client,
+    extract_danang_phones_from_text,
+    has_danang_signal,
+    has_other_city_signal,
+    is_dental_contact,
+)
 
 try:
     sys.stdout.reconfigure(line_buffering=True)
@@ -86,6 +92,7 @@ def extract_threads_posts(html_str: str) -> List[Dict[str, str]]:
 class ThreadsPublicPhoneCrawler:
     def __init__(self):
         self.client = create_http_client(timeout=15, cookie_store=True)
+        self._scanned_reply_urls: set = set()
 
     def gui_bai_viet_ve_backend(self, text: str, query_ref: str, post_url: str, author: str, created_time: str) -> dict:
         payload = {
@@ -111,6 +118,50 @@ class ThreadsPublicPhoneCrawler:
         except Exception as e:
             print(f"⚠️ Lỗi gửi dữ liệu Threads về Backend: {e}")
             return {"added_phones": 0}
+
+    def quet_binh_luan_threads(self, post_url: str, parent_text: str, query_ref: str) -> tuple:
+        if not post_url or post_url in self._scanned_reply_urls or "/post/" not in post_url:
+            return 0, 0
+        if len(self._scanned_reply_urls) >= 500:
+            self._scanned_reply_urls.clear()
+        self._scanned_reply_urls.add(post_url)
+        added_total = 0
+        matched_total = 0
+        dn_prefix = "Đà Nẵng " if (has_danang_signal(f"{query_ref} {parent_text}") and not has_other_city_signal(parent_text)) else ""
+        try:
+            resp = self.client.get(post_url)
+            if resp.status_code != 200 or not resp.text:
+                return 0, 0
+            replies = extract_threads_posts(resp.text)
+            for rep in replies:
+                if rep["url"] == post_url or is_dental_contact(rep["text"], rep["text"], rep["username"], rep["url"]):
+                    continue
+                phones = extract_danang_phones_from_text(
+                    text=rep["text"],
+                    source_label="Threads Comment",
+                    source_url=rep["url"],
+                    author=f"@{rep['username']}",
+                    context_hint=f"{dn_prefix}{query_ref} {parent_text[:160]}".strip(),
+                    only_danang=True,
+                )
+                if not phones:
+                    continue
+                matched_total += 1
+                res = self.gui_bai_viet_ve_backend(
+                    text=f"{dn_prefix}[Bình luận Threads]\n{rep['text']}".strip(),
+                    query_ref=f"{query_ref} (bình luận)",
+                    post_url=rep["url"],
+                    author=f"@{rep['username']}",
+                    created_time=rep["time"] or "2000-01-01 00:00:00",
+                )
+                added = int(res.get("added_phones", 0))
+                added_total += added
+                if added > 0:
+                    nums = ", ".join(x["phone"] for x in phones)
+                    print(f"  💬 ✅ +{added} SĐT từ bình luận Threads ({nums}) | @{rep['username']}")
+        except Exception:
+            pass
+        return added_total, matched_total
 
     def _build_extended_queries(self, base_queries: List[str]) -> List[str]:
         demand_phrases = [
@@ -140,7 +191,7 @@ class ThreadsPublicPhoneCrawler:
 
     def chay(self):
         print("=" * 65)
-        print("🚀 KHỞI ĐỘNG BOT THREADS CÁ NHÂN & NHU CẦU ĐÀ NẴNG (TRỪ NHA KHOA / DOANH NGHIỆP)")
+        print("🚀 KHỞI ĐỘNG BOT THREADS CÁ NHÂN & BÌNH LUẬN ĐÀ NẴNG (TRỪ NHA KHOA / DOANH NGHIỆP)")
         print(f"📡 Backend Endpoint: {BACKEND_API_URL}")
         print("=" * 65)
 
@@ -155,6 +206,7 @@ class ThreadsPublicPhoneCrawler:
             tong_bai_match = 0
             seen_urls = set()
             ddgs_empty_streak = 0
+            reply_scans = 0
 
             for q in self._build_extended_queries(queries):
                 if is_scan_budget_exhausted(session_start):
@@ -189,21 +241,25 @@ class ThreadsPublicPhoneCrawler:
                                 context_hint=q_clean,
                                 only_danang=True,
                             )
-                            if not phones:
-                                continue
-                            tong_bai_match += 1
-                            res = self.gui_bai_viet_ve_backend(
-                                text=p["text"],
-                                query_ref=q_clean,
-                                post_url=p["url"],
-                                author=f"@{p['username']}",
-                                created_time=p["time"] or "2000-01-01 00:00:00",
-                            )
-                            added = int(res.get("added_phones", 0))
-                            tong_sdt_moi += added
-                            if added > 0:
-                                nums = ", ".join(x["phone"] for x in phones)
-                                print(f"  ✅ +{added} SĐT mới ({nums}) | @{p['username']}")
+                            if phones:
+                                tong_bai_match += 1
+                                res = self.gui_bai_viet_ve_backend(
+                                    text=p["text"],
+                                    query_ref=q_clean,
+                                    post_url=p["url"],
+                                    author=f"@{p['username']}",
+                                    created_time=p["time"] or "2000-01-01 00:00:00",
+                                )
+                                added = int(res.get("added_phones", 0))
+                                tong_sdt_moi += added
+                                if added > 0:
+                                    nums = ", ".join(x["phone"] for x in phones)
+                                    print(f"  ✅ +{added} SĐT mới ({nums}) | @{p['username']}")
+                            if reply_scans < 15 and has_danang_signal(f"{q_clean} {p['text']}"):
+                                reply_scans += 1
+                                r_added, r_matched = self.quet_binh_luan_threads(p["url"], p["text"], q_clean)
+                                tong_sdt_moi += r_added
+                                tong_bai_match += r_matched
                         time.sleep(1.0)
                     except Exception as e:
                         print(f"  ⚠️ Lỗi Threads '{q_clean}': {e}")

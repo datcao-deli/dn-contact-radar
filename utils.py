@@ -907,7 +907,7 @@ def _tien_trinh_dang_chay(ten_file: str) -> bool:
     if os.path.isdir("/proc"):
         return _scan_proc_cmdline(ten_file)
     try:
-        r = subprocess.run(["pgrep", "-af", ten_file], capture_output=True, text=True, timeout=1.0)
+        r = subprocess.run(["pgrep", "-fl", ten_file], capture_output=True, text=True, timeout=1.0)
         for line in (r.stdout or "").splitlines():
             parts = line.strip().split(None, 1)
             cmd = parts[1] if len(parts) > 1 else line

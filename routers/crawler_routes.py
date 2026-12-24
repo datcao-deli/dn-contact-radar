@@ -159,6 +159,8 @@ async def update_sources(data: CrawlerSourcesIn):
     patch = {}
     if data.fb_groups is not None:
         patch["fb_groups"] = [x.strip() for x in data.fb_groups if x and x.strip()]
+    if data.fb_cookie is not None:
+        patch["fb_cookie"] = data.fb_cookie.strip()
     if data.fb_dorks is not None:
         patch["fb_dorks"] = [x.strip() for x in data.fb_dorks if x and x.strip()]
     if data.threads_queries is not None:

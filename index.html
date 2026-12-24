@@ -709,8 +709,12 @@
     </div>
     <div class="modal-body">
       <div style="margin-bottom:14px;">
-        <label class="field-label">Nhóm Facebook công khai Đà Nẵng (mỗi dòng 1 link hoặc slug):</label>
+        <label class="field-label">Nhóm Facebook Đà Nẵng (mỗi dòng 1 link hoặc slug/ID):</label>
         <textarea id="cfgFbGroups" style="width:100%; min-height:70px;"></textarea>
+      </div>
+      <div style="margin-bottom:14px;">
+        <label class="field-label">Cookie Facebook (tùy chọn — dán cookie acc phụ để quét được các nhóm khóa đăng nhập):</label>
+        <input id="cfgFbCookie" type="password" placeholder="c_user=...; xs=...; (để trống nếu chỉ quét công khai)" style="width:100%;" autocomplete="off">
       </div>
       <div style="margin-bottom:14px;">
         <label class="field-label">Từ khóa Threads Đà Nẵng (mỗi dòng 1 từ khóa):</label>
@@ -890,6 +894,7 @@ async function loadSourcesConfig() {
     const mins = Math.max(1, Math.round((s.crawl_interval_seconds || 1800) / 60));
     document.getElementById("intervalMinutes").value = mins;
     document.getElementById("cfgFbGroups").value = (s.fb_groups || []).join("\n");
+    document.getElementById("cfgFbCookie").value = s.fb_cookie || "";
     document.getElementById("cfgThreadsQueries").value = (s.threads_queries || []).join("\n");
     document.getElementById("cfgWebUrls").value = (s.web_urls || []).join("\n");
   } catch (e) {}
@@ -912,12 +917,13 @@ async function saveScanInterval() {
 
 async function saveBotSources() {
   const fbGroups = document.getElementById("cfgFbGroups").value.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+  const fbCookie = document.getElementById("cfgFbCookie").value.trim();
   const thQueries = document.getElementById("cfgThreadsQueries").value.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
   const webUrls = document.getElementById("cfgWebUrls").value.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
   await fetch("/api/crawler/sources", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ fb_groups: fbGroups, threads_queries: thQueries, web_urls: webUrls })
+    body: JSON.stringify({ fb_groups: fbGroups, fb_cookie: fbCookie, threads_queries: thQueries, web_urls: webUrls })
   });
   await loadBotLog(activeLogTab);
   alert("Đã lưu cấu hình nguồn quét.");
