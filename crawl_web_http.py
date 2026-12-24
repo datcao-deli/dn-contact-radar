@@ -3,10 +3,12 @@ import os
 import random
 import re
 import sys
+import threading
 import time
+import urllib.parse
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
-from typing import List, Tuple
+from typing import Dict, List, Optional, Tuple
 
 import requests
 from bs4 import BeautifulSoup
@@ -39,6 +41,10 @@ try:
 except Exception:
     pass
 
+IS_RENDER = bool(os.getenv("RENDER"))
+WEB_SHARD_WORKERS = max(2, int(os.getenv("WEB_WORKERS", "4" if IS_RENDER else "10")))
+WEB_DETAIL_WORKERS = max(2, int(os.getenv("WEB_DETAIL_WORKERS", "3" if IS_RENDER else "4")))
+MAX_PER_DOMAIN_WORKERS = max(1, int(os.getenv("WEB_PER_DOMAIN_WORKERS", "2" if IS_RENDER else "3")))
 BACKEND_API_URL = os.getenv(
     "BACKEND_API_URL",
     f"http://127.0.0.1:{config.PORT}/api/crawler/posts",
@@ -502,8 +508,36 @@ def parse_oto_detail(html_str: str) -> Tuple[str, str, str, List[str], str]:
 
 class WebAndOSMPhoneCrawler:
     def __init__(self):
-        self.client = create_http_client(timeout=15, cookie_store=False)
+        self._tls = threading.local()
+        self._seen_lock = threading.Lock()
+        self._domain_sem_lock = threading.Lock()
+        self._domain_sems: Dict[str, threading.Semaphore] = {}
         self._root_page_cursor = self._load_cursors()
+
+    @property
+    def client(self):
+        cli = getattr(self._tls, "http_client", None)
+        if cli is None:
+            cli = create_http_client(timeout=15, cookie_store=False)
+            self._tls.http_client = cli
+        return cli
+
+    @property
+    def api_session(self) -> requests.Session:
+        sess = getattr(self._tls, "api_session", None)
+        if sess is None:
+            sess = requests.Session()
+            self._tls.api_session = sess
+        return sess
+
+    def _get_domain_sem(self, url: str) -> threading.Semaphore:
+        host = (urllib.parse.urlparse(url).netloc or "default").lower()
+        with self._domain_sem_lock:
+            sem = self._domain_sems.get(host)
+            if sem is None:
+                sem = threading.Semaphore(MAX_PER_DOMAIN_WORKERS)
+                self._domain_sems[host] = sem
+            return sem
 
     def _load_cursors(self) -> dict:
         merged: dict = {}
@@ -534,6 +568,10 @@ class WebAndOSMPhoneCrawler:
         except Exception:
             pass
 
+    def _get_cursor(self, root: str) -> int:
+        with config.db_lock:
+            return max(1, int(self._root_page_cursor.get(root, 1)))
+
     def _set_cursor(self, root: str, page: int) -> None:
         safe_page = max(1, int(page))
         database.set_web_cursor(root, safe_page)
@@ -560,7 +598,7 @@ class WebAndOSMPhoneCrawler:
             "only_danang": True,
         }
         try:
-            r = requests.post(
+            r = self.api_session.post(
                 BACKEND_API_URL,
                 json=payload,
                 headers={"X-Crawler-Token": config.get_internal_crawler_token()},
@@ -977,156 +1015,165 @@ class WebAndOSMPhoneCrawler:
         max_pages_per_root: int = 5,
         max_skip_pages: int = 15,
         page_mode: str = "query",
+        seen_links: Optional[set] = None,
+        worker_tag: str = "",
     ) -> int:
-        with ThreadPoolExecutor(max_workers=6) as pool:
+        with ThreadPoolExecutor(max_workers=WEB_DETAIL_WORKERS) as pool:
             return self._scan_portal_pages(
                 roots, portal_tag, link_regex, process_fn, session_start, rel_prefix,
                 max_fresh_per_root, max_pages_per_root, max_skip_pages, page_mode, pool,
+                seen_links=seen_links, worker_tag=worker_tag,
             )
 
     def _scan_portal_pages(
         self, roots, portal_tag, link_regex, process_fn, session_start, rel_prefix,
         max_fresh_per_root, max_pages_per_root, max_skip_pages, page_mode, pool,
+        seen_links: Optional[set] = None, worker_tag: str = "",
     ) -> int:
         added_total = 0
-        seen_links = set()
+        if seen_links is None:
+            seen_links = set()
+        tag_prefix = f"{worker_tag}·{portal_tag}" if worker_tag else portal_tag
         ordered_roots = list(roots)
         if len(ordered_roots) > 1:
             random.shuffle(ordered_roots)
-        if len(ordered_roots) > 8:
-            ordered_roots = ordered_roots[:8]
 
         for root in ordered_roots:
             if is_scan_budget_exhausted(session_start):
                 break
-            is_newest_root = ("moi-nhat" in root or "newest" in root)
-            cursor_page = max(1, int(self._root_page_cursor.get(root, 1)))
-            pages_to_visit: List[int] = []
-            if is_newest_root and cursor_page > 1:
-                pages_to_visit.append(1)
+            sem = self._get_domain_sem(root)
+            with sem:
+                if is_scan_budget_exhausted(session_start):
+                    break
+                is_newest_root = ("moi-nhat" in root or "newest" in root)
+                cursor_page = self._get_cursor(root)
+                pages_to_visit: List[int] = []
+                if is_newest_root and cursor_page > 1:
+                    pages_to_visit.append(1)
 
-            empty_streak = 0
-            fetched_for_root = 0
-            active_pages_scanned = 0
-            skipped_pages = 0
-            next_page = cursor_page
-            page_signatures = {}
+                empty_streak = 0
+                fetched_for_root = 0
+                active_pages_scanned = 0
+                skipped_pages = 0
+                next_page = cursor_page
+                page_signatures = {}
 
-            while not is_scan_budget_exhausted(session_start):
-                if pages_to_visit:
-                    page = pages_to_visit.pop(0)
-                    is_recheck_p1 = True
-                else:
-                    if (
-                        fetched_for_root >= max_fresh_per_root
-                        or active_pages_scanned >= max_pages_per_root
-                        or skipped_pages >= max_skip_pages
-                    ):
-                        self._set_cursor(root, next_page)
-                        break
-                    page = next_page
-                    next_page += 1
-                    is_recheck_p1 = False
-
-                page_url = self._page_url(root, page, page_mode=page_mode)
-                print(f"\n🌐 [{portal_tag}] Trang {page}: {page_url}")
-                try:
-                    resp = self.client.get(page_url)
-                    if resp.status_code in (404, 410):
-                        if not is_recheck_p1:
-                            print(f"  🔁 [{portal_tag}] Hết trang (HTTP {resp.status_code}) — quay lại trang 1 ở vòng sau.")
-                            self._set_cursor(root, 1)
+                while not is_scan_budget_exhausted(session_start):
+                    if pages_to_visit:
+                        page = pages_to_visit.pop(0)
+                        is_recheck_p1 = True
+                    else:
+                        if (
+                            fetched_for_root >= max_fresh_per_root
+                            or active_pages_scanned >= max_pages_per_root
+                            or skipped_pages >= max_skip_pages
+                        ):
+                            self._set_cursor(root, next_page)
                             break
-                        continue
-                    if resp.status_code != 200 or not resp.text:
-                        print(f"  ⚠️ [{portal_tag}] HTTP {resp.status_code} tại trang {page} — giữ nguyên vị trí trang, chuyển nguồn khác.")
+                        page = next_page
+                        next_page += 1
+                        is_recheck_p1 = False
+
+                    page_url = self._page_url(root, page, page_mode=page_mode)
+                    print(f"\n🌐 [{tag_prefix}] Trang {page}: {page_url}")
+                    try:
+                        resp = self.client.get(page_url)
+                        if resp.status_code in (404, 410):
+                            if not is_recheck_p1:
+                                print(f"  🔁 [{tag_prefix}] Hết trang (HTTP {resp.status_code}) — quay lại trang 1 ở vòng sau.")
+                                self._set_cursor(root, 1)
+                                break
+                            continue
+                        if resp.status_code != 200 or not resp.text:
+                            print(f"  ⚠️ [{tag_prefix}] HTTP {resp.status_code} tại trang {page} — giữ nguyên vị trí trang, chuyển nguồn khác.")
+                            if not is_recheck_p1:
+                                self._set_cursor(root, page)
+                                break
+                            continue
+
+                        raw_found = re.findall(link_regex, resp.text)
+                        if not raw_found:
+                            if is_recheck_p1:
+                                continue
+                            empty_streak += 1
+                            if empty_streak >= 3:
+                                print(f"  🔁 [{tag_prefix}] Hết tin ({empty_streak} trang trống liên tiếp) — quay lại trang 1.")
+                                self._set_cursor(root, 1)
+                                break
+                            time.sleep(0.25)
+                            continue
+
+                        empty_streak = 0
+                        if not is_recheck_p1:
+                            signature = frozenset(raw_found)
+                            previous_page = page_signatures.get(signature)
+                            if previous_page is not None:
+                                self._set_cursor(root, 1)
+                                print(
+                                    f"  [{tag_prefix}] Trang {page} lặp lại {len(signature)} liên kết "
+                                    f"của trang {previous_page}. Dừng danh mục, vòng sau về trang 1."
+                                )
+                                break
+                            page_signatures[signature] = page
+
+                        new_on_page = []
+                        with self._seen_lock:
+                            for item in raw_found:
+                                full = f"{rel_prefix.rstrip('/')}/{item.lstrip('/')}" if (rel_prefix and not item.startswith("http")) else item
+                                if full not in seen_links and not is_dental_contact("", "", "", full):
+                                    seen_links.add(full)
+                                    new_on_page.append(full)
+
+                        if not new_on_page:
+                            if not is_recheck_p1:
+                                skipped_pages += 1
+                                self._set_cursor(root, next_page)
+                                print(f"  ⏩ [{tag_prefix}] Toàn bộ {len(raw_found)} link đã gặp trong phiên — sang trang {next_page}")
+                                time.sleep(0.1)
+                            continue
+
+                        known_urls = database.get_known_urls(new_on_page)
+                        is_newest_feed_p1 = (page == 1 and is_newest_root)
+                        if is_newest_feed_p1:
+                            fresh_links = list(new_on_page[:8]) + [
+                                d for d in new_on_page[8:] if d[:512] not in known_urls
+                            ]
+                        else:
+                            fresh_links = [d for d in new_on_page if d[:512] not in known_urls]
+
+                        if not fresh_links:
+                            if not is_recheck_p1:
+                                skipped_pages += 1
+                                self._set_cursor(root, next_page)
+                                print(f"  ⏩ [{tag_prefix}] Đã có toàn bộ {len(new_on_page)} tin trong DB — sang trang {next_page}")
+                                time.sleep(0.1)
+                            continue
+
+                        if not is_recheck_p1:
+                            active_pages_scanned += 1
+                        print(f"  📋 [{tag_prefix}] Tìm thấy {len(new_on_page)} tin ({len(fresh_links)} tin mới kiểm tra)")
+
+                        added_before_page = added_total
+                        futures = {
+                            pool.submit(process_fn, durl, f"[{tag_prefix} p{page}:{idx}]"): durl
+                            for idx, durl in enumerate(fresh_links, 1)
+                        }
+                        for fut in as_completed(futures):
+                            durl = futures[fut]
+                            try:
+                                added_total += fut.result()
+                                fetched_for_root += 1
+                            except Exception as e:
+                                print(f"  ⚠️ [{tag_prefix}] Lỗi tin {durl}: {e}")
+
+                        print(f"  [{tag_prefix}] Trang {page} đã lưu thêm {added_total - added_before_page} SĐT.")
+                        if not is_recheck_p1:
+                            self._set_cursor(root, next_page)
+                    except Exception as e:
+                        print(f"  ⚠️ [{tag_prefix}] Lỗi tải {page_url}: {e}")
                         if not is_recheck_p1:
                             self._set_cursor(root, page)
                             break
-                        continue
-
-                    raw_found = re.findall(link_regex, resp.text)
-                    if not raw_found:
-                        if is_recheck_p1:
-                            continue
-                        empty_streak += 1
-                        if empty_streak >= 3:
-                            print(f"  🔁 [{portal_tag}] Hết tin ({empty_streak} trang trống liên tiếp) — quay lại trang 1.")
-                            self._set_cursor(root, 1)
-                            break
-                        time.sleep(0.3)
-                        continue
-
-                    empty_streak = 0
-                    if not is_recheck_p1:
-                        signature = frozenset(raw_found)
-                        previous_page = page_signatures.get(signature)
-                        if previous_page is not None:
-                            self._set_cursor(root, 1)
-                            print(
-                                f"  [{portal_tag}] Trang {page} lặp lại {len(signature)} liên kết "
-                                f"của trang {previous_page}. Dừng danh mục, vòng sau về trang 1."
-                            )
-                            break
-                        page_signatures[signature] = page
-
-                    new_on_page = []
-                    for item in raw_found:
-                        full = f"{rel_prefix.rstrip('/')}/{item.lstrip('/')}" if (rel_prefix and not item.startswith("http")) else item
-                        if full not in seen_links and not is_dental_contact("", "", "", full):
-                            seen_links.add(full)
-                            new_on_page.append(full)
-
-                    if not new_on_page:
-                        if not is_recheck_p1:
-                            skipped_pages += 1
-                            self._set_cursor(root, next_page)
-                            print(f"  ⏩ Toàn bộ {len(raw_found)} link đã gặp trong phiên — lướt nhanh sang trang {next_page}")
-                            time.sleep(0.15)
-                        continue
-
-                    known_urls = database.get_known_urls(new_on_page)
-                    is_newest_feed_p1 = (page == 1 and is_newest_root)
-                    if is_newest_feed_p1:
-                        fresh_links = list(new_on_page[:8]) + [
-                            d for d in new_on_page[8:] if d[:512] not in known_urls
-                        ]
-                    else:
-                        fresh_links = [d for d in new_on_page if d[:512] not in known_urls]
-
-                    if not fresh_links:
-                        if not is_recheck_p1:
-                            skipped_pages += 1
-                            self._set_cursor(root, next_page)
-                            print(f"  ⏩ Đã có toàn bộ {len(new_on_page)} tin trong DB — lướt nhanh sang trang {next_page}")
-                            time.sleep(0.15)
-                        continue
-
-                    if not is_recheck_p1:
-                        active_pages_scanned += 1
-                    print(f"  📋 Tìm thấy {len(new_on_page)} tin ({len(fresh_links)} tin mới kiểm tra)")
-
-                    added_before_page = added_total
-                    futures = {
-                        pool.submit(process_fn, durl, f"[{portal_tag} p{page}:{idx}]"): durl
-                        for idx, durl in enumerate(fresh_links, 1)
-                    }
-                    for fut in as_completed(futures):
-                        durl = futures[fut]
-                        try:
-                            added_total += fut.result()
-                            fetched_for_root += 1
-                        except Exception as e:
-                            print(f"  ⚠️ Lỗi tin {durl}: {e}")
-
-                    print(f"  [{portal_tag}] Trang {page} đã lưu thêm {added_total - added_before_page} SĐT.")
-                    if not is_recheck_p1:
-                        self._set_cursor(root, next_page)
-                except Exception as e:
-                    print(f"  ⚠️ Lỗi tải {page_url}: {e}")
-                    if not is_recheck_p1:
-                        self._set_cursor(root, page)
-                        break
 
         return added_total
 
@@ -1201,45 +1248,26 @@ class WebAndOSMPhoneCrawler:
             max_skip_pages=30,
         )
 
-    def quet_guland_list(self, list_urls: List[str], session_start: float = 0.0) -> int:
-        roots = self._extract_portal_roots(
-            list_urls,
-            "guland.vn",
-            [
-                "https://guland.vn/mua-ban-bat-dong-san-da-nang",
-                "https://guland.vn/cho-thue-bat-dong-san-da-nang",
-                "https://guland.vn/mua-ban-bat-dong-san-quan-hai-chau-da-nang",
-                "https://guland.vn/mua-ban-bat-dong-san-quan-son-tra-da-nang",
-                "https://guland.vn/mua-ban-bat-dong-san-quan-thanh-khe-da-nang",
-                "https://guland.vn/mua-ban-bat-dong-san-quan-lien-chieu-da-nang",
-                "https://guland.vn/mua-ban-bat-dong-san-quan-ngu-hanh-son-da-nang",
-                "https://guland.vn/mua-ban-bat-dong-san-quan-cam-le-da-nang",
-                "https://guland.vn/cho-thue-bat-dong-san-quan-hai-chau-da-nang",
-                "https://guland.vn/cho-thue-bat-dong-san-quan-son-tra-da-nang",
-                "https://guland.vn/cho-thue-bat-dong-san-quan-thanh-khe-da-nang",
-                "https://guland.vn/cho-thue-bat-dong-san-quan-lien-chieu-da-nang",
-                "https://guland.vn/cho-thue-bat-dong-san-quan-ngu-hanh-son-da-nang",
-                "https://guland.vn/cho-thue-bat-dong-san-quan-cam-le-da-nang",
-            ],
-        )
+    def _scan_guland_root(self, root: str, session_start: float = 0.0, worker_tag: str = "") -> int:
+        tag_prefix = f"{worker_tag}·GULAND" if worker_tag else "GULAND BĐS"
         added_total = 0
-        for root in roots:
+        with self._get_domain_sem(root):
             if is_scan_budget_exhausted(session_start):
-                break
-            page = max(1, int(self._root_page_cursor.get(root, 1)))
+                return 0
+            page = self._get_cursor(root)
             active_pages = 0
             skipped_pages = 0
             empty_streak = 0
             while not is_scan_budget_exhausted(session_start) and active_pages < 5 and skipped_pages < 25:
                 page_url = self._page_url(root, page)
-                print(f"\n🌐 [GULAND BĐS] Trang {page}: {page_url}")
+                print(f"\n🌐 [{tag_prefix}] Trang {page}: {page_url}")
                 try:
                     resp = self.client.get(page_url)
                     if resp.status_code in (404, 410):
                         self._set_cursor(root, 1)
                         break
                     if resp.status_code != 200 or not resp.text:
-                        print(f"  ⚠️ [GULAND] HTTP {resp.status_code} tại trang {page} — giữ nguyên vị trí trang.")
+                        print(f"  ⚠️ [{tag_prefix}] HTTP {resp.status_code} tại trang {page} — giữ nguyên vị trí trang.")
                         self._set_cursor(root, page)
                         break
                     soup = BeautifulSoup(resp.text, "html.parser")
@@ -1282,12 +1310,12 @@ class WebAndOSMPhoneCrawler:
                         skipped_pages += 1
                         page += 1
                         self._set_cursor(root, page)
-                        print(f"  ⏩ Đã có toàn bộ {len(candidates)} liên hệ trong DB — lướt nhanh sang trang {page}")
-                        time.sleep(0.15)
+                        print(f"  ⏩ [{tag_prefix}] Đã có toàn bộ {len(candidates)} liên hệ trong DB — sang trang {page}")
+                        time.sleep(0.12)
                         continue
 
                     active_pages += 1
-                    print(f"  📋 Tìm thấy {len(candidates)} liên hệ BĐS ({len(fresh)} mới)")
+                    print(f"  📋 [{tag_prefix}] Tìm thấy {len(candidates)} liên hệ BĐS ({len(fresh)} mới)")
 
                     for idx, (durl, name, raw_phone) in enumerate(fresh, 1):
                         if is_scan_budget_exhausted(session_start):
@@ -1302,16 +1330,44 @@ class WebAndOSMPhoneCrawler:
                             name=name,
                             published_at=FALLBACK_OLD_TS,
                             source_label="BĐS Đà Nẵng (Guland)",
-                            label=f"[GULAND p{page}:{idx}]",
+                            label=f"[{tag_prefix} p{page}:{idx}]",
                         )
 
                     page += 1
                     self._set_cursor(root, page)
-                    time.sleep(0.25)
+                    time.sleep(0.2)
                 except Exception as e:
-                    print(f"  ⚠️ Lỗi tải {page_url}: {e}")
+                    print(f"  ⚠️ [{tag_prefix}] Lỗi tải {page_url}: {e}")
                     self._set_cursor(root, page)
                     break
+        return added_total
+
+    def quet_guland_list(self, list_urls: List[str], session_start: float = 0.0) -> int:
+        roots = self._extract_portal_roots(
+            list_urls,
+            "guland.vn",
+            [
+                "https://guland.vn/mua-ban-bat-dong-san-da-nang",
+                "https://guland.vn/cho-thue-bat-dong-san-da-nang",
+                "https://guland.vn/mua-ban-bat-dong-san-quan-hai-chau-da-nang",
+                "https://guland.vn/mua-ban-bat-dong-san-quan-son-tra-da-nang",
+                "https://guland.vn/mua-ban-bat-dong-san-quan-thanh-khe-da-nang",
+                "https://guland.vn/mua-ban-bat-dong-san-quan-lien-chieu-da-nang",
+                "https://guland.vn/mua-ban-bat-dong-san-quan-ngu-hanh-son-da-nang",
+                "https://guland.vn/mua-ban-bat-dong-san-quan-cam-le-da-nang",
+                "https://guland.vn/cho-thue-bat-dong-san-quan-hai-chau-da-nang",
+                "https://guland.vn/cho-thue-bat-dong-san-quan-son-tra-da-nang",
+                "https://guland.vn/cho-thue-bat-dong-san-quan-thanh-khe-da-nang",
+                "https://guland.vn/cho-thue-bat-dong-san-quan-lien-chieu-da-nang",
+                "https://guland.vn/cho-thue-bat-dong-san-quan-ngu-hanh-son-da-nang",
+                "https://guland.vn/cho-thue-bat-dong-san-quan-cam-le-da-nang",
+            ],
+        )
+        added_total = 0
+        for root in roots:
+            if is_scan_budget_exhausted(session_start):
+                break
+            added_total += self._scan_guland_root(root, session_start=session_start)
         return added_total
 
     def quet_alonhadat_list(self, list_urls: List[str], session_start: float = 0.0) -> int:
@@ -1674,9 +1730,274 @@ class WebAndOSMPhoneCrawler:
                 print(f"  ⚠️ Lỗi search '{dork}': {e}")
         return added_total
 
+    def _build_root_jobs(self, web_urls: List[str]) -> List[dict]:
+        """Gom toàn bộ các chuyên mục/quận Đà Nẵng của 11 sàn thành từng job độc lập để chia đều cho các worker chạy song song."""
+        jobs: List[dict] = []
+
+        portal_specs = [
+            (
+                "homedy.com",
+                [
+                    "https://homedy.com/ban-nha-dat-da-nang",
+                    "https://homedy.com/ban-nha-rieng-da-nang",
+                    "https://homedy.com/ban-dat-da-nang",
+                    "https://homedy.com/ban-can-ho-da-nang",
+                    "https://homedy.com/cho-thue-nha-dat-da-nang",
+                    "https://homedy.com/cho-thue-nha-tro-phong-tro-da-nang",
+                    "https://homedy.com/cho-thue-nha-rieng-da-nang",
+                    "https://homedy.com/cho-thue-can-ho-da-nang",
+                ],
+                dict(
+                    portal_tag="HOMEDY",
+                    link_regex=r'href=["\'](/[^"\']+-es\d+)["\']',
+                    process_fn=self._process_homedy_detail_url,
+                    rel_prefix="https://homedy.com",
+                    max_fresh_per_root=25,
+                    max_pages_per_root=5,
+                    max_skip_pages=15,
+                    page_mode="p_path",
+                ),
+            ),
+            (
+                "nhadat.cafeland.vn",
+                [
+                    "https://nhadat.cafeland.vn/nha-dat-ban-tai-da-nang/",
+                    "https://nhadat.cafeland.vn/cho-thue-tai-da-nang/",
+                ],
+                dict(
+                    portal_tag="CAFELAND",
+                    link_regex=r"https://nhadat\.cafeland\.vn/[^\"'<> ]+-\d{5,}\.html",
+                    process_fn=self._process_cafeland_detail_url,
+                    max_fresh_per_root=25,
+                    max_pages_per_root=5,
+                    max_skip_pages=15,
+                ),
+            ),
+            (
+                "batdongsan.vn",
+                [
+                    "https://batdongsan.vn/ban-nha-da-nang",
+                    "https://batdongsan.vn/ban-nha-rieng-da-nang",
+                    "https://batdongsan.vn/ban-dat-da-nang",
+                    "https://batdongsan.vn/ban-can-ho-chung-cu-da-nang",
+                    "https://batdongsan.vn/cho-thue-nha-rieng-da-nang",
+                    "https://batdongsan.vn/cho-thue-can-ho-chung-cu-da-nang",
+                ],
+                dict(
+                    portal_tag="BATDONGSAN.VN",
+                    link_regex=r"https://batdongsan\.vn/[^\"'<> ]+-r\d+",
+                    process_fn=self._process_batdongsanvn_detail_url,
+                    max_fresh_per_root=25,
+                    max_pages_per_root=5,
+                    max_skip_pages=15,
+                ),
+            ),
+            (
+                "nhadat247.com.vn",
+                [
+                    "https://nhadat247.com.vn/ban-nha-dat-da-nang.htm",
+                    "https://nhadat247.com.vn/cho-thue-nha-dat-da-nang.htm",
+                ],
+                dict(
+                    portal_tag="NHADAT247",
+                    link_regex=r'href=["\'](/[^"\']+-pid\d+\.html)["\']',
+                    process_fn=self._process_nhadat247_detail_url,
+                    rel_prefix="https://nhadat247.com.vn",
+                    max_fresh_per_root=25,
+                    max_pages_per_root=5,
+                    max_skip_pages=15,
+                    page_mode="htm_p",
+                ),
+            ),
+            (
+                "phongtro123.com",
+                [
+                    "https://phongtro123.com/tinh-thanh/da-nang?orderby=moi-nhat",
+                    "https://phongtro123.com/cho-thue-nha-nguyen-can-da-nang?orderby=moi-nhat",
+                    "https://phongtro123.com/tim-nguoi-o-ghep-da-nang?orderby=moi-nhat",
+                    "https://phongtro123.com/tinh-thanh/da-nang",
+                    "https://phongtro123.com/cho-thue-nha-nguyen-can-da-nang",
+                    "https://phongtro123.com/tim-nguoi-o-ghep-da-nang",
+                ],
+                dict(
+                    portal_tag="PHONGTRO123",
+                    link_regex=r"""(?:(?:https://phongtro123\.com)|(?<=["']))(/(?!/)[^"'<>\s]+-pr\d+\.html)(?=["'?#\s<]|$)""",
+                    rel_prefix="https://phongtro123.com",
+                    process_fn=self._process_phongtro123_detail_url,
+                    max_fresh_per_root=20,
+                    max_pages_per_root=6,
+                    max_skip_pages=30,
+                ),
+            ),
+            (
+                "tromoi.com",
+                [
+                    "https://tromoi.com/phong-tro-tai-da-nang?sort=newest",
+                    "https://tromoi.com/nha-nguyen-can-tai-da-nang?sort=newest",
+                    "https://tromoi.com/phong-tro-tai-da-nang",
+                    "https://tromoi.com/nha-nguyen-can-tai-da-nang",
+                    "https://tromoi.com/can-ho-tai-da-nang",
+                ],
+                dict(
+                    portal_tag="TROMOI",
+                    link_regex=r"https://tromoi\.com/(?:phong-tro|nha-nguyen-can|can-ho|o-ghep)/[^\"'<> ]+-\d+",
+                    process_fn=self._process_tromoi_detail_url,
+                    max_fresh_per_root=20,
+                    max_pages_per_root=6,
+                    max_skip_pages=30,
+                ),
+            ),
+            (
+                "thuephongtro.com",
+                [
+                    "https://thuephongtro.com/cho-thue-phong-tro-da-nang",
+                    "https://thuephongtro.com/cho-thue-nha-nguyen-can-da-nang",
+                    "https://thuephongtro.com/tim-nguoi-o-ghep-da-nang",
+                ],
+                dict(
+                    portal_tag="THUEPHONGTRO",
+                    link_regex=r'href=["\'](/[^"\']+-\d+\.html)["\']',
+                    process_fn=self._process_thuephongtro_detail_url,
+                    rel_prefix="https://thuephongtro.com",
+                    max_fresh_per_root=20,
+                    max_pages_per_root=6,
+                    max_skip_pages=30,
+                ),
+            ),
+            (
+                "bds123.vn",
+                [
+                    "https://bds123.vn/ban-nha-da-nang.html",
+                    "https://bds123.vn/ban-dat-da-nang.html",
+                    "https://bds123.vn/ban-can-ho-chung-cu-da-nang.html",
+                    "https://bds123.vn/cho-thue-nha-da-nang.html",
+                    "https://bds123.vn/cho-thue-mat-bang-da-nang.html",
+                ],
+                dict(
+                    portal_tag="BDS123",
+                    link_regex=r'href=["\'](/[^"\']+-pr\d+\.html)["\']',
+                    process_fn=self._process_bds123_detail_url,
+                    rel_prefix="https://bds123.vn",
+                    max_fresh_per_root=20,
+                    max_pages_per_root=6,
+                    max_skip_pages=30,
+                ),
+            ),
+            (
+                "alonhadat.com.vn",
+                [
+                    "https://alonhadat.com.vn/can-ban-nha-dat/da-nang",
+                    "https://alonhadat.com.vn/cho-thue-nha-dat/da-nang",
+                ],
+                dict(
+                    portal_tag="ALONHADAT",
+                    link_regex=r'href=["\'](/[^"\']+-\d+\.html)["\']',
+                    process_fn=self._process_alonhadat_detail_url,
+                    rel_prefix="https://alonhadat.com.vn",
+                    max_fresh_per_root=25,
+                    max_pages_per_root=6,
+                    max_skip_pages=30,
+                    page_mode="trang_path",
+                ),
+            ),
+            (
+                "rongbay.com",
+                [
+                    "https://rongbay.com/Da-Nang/Mua-ban-nha-dat-c15.html",
+                    "https://rongbay.com/Da-Nang/Thue-va-cho-thue-nha-c272.html",
+                    "https://rongbay.com/Da-Nang/Noi-that-Ngoai-that-c291.html",
+                    "https://rongbay.com/Da-Nang/O-to-c19.html",
+                    "https://rongbay.com/Da-Nang/Xe-may-Xe-dap-c20.html",
+                    "https://rongbay.com/Da-Nang/Dien-tu-Ky-thuat-so-c279.html",
+                    "https://rongbay.com/Da-Nang/May-tinh-Laptop-c1.html",
+                ],
+                dict(
+                    portal_tag="RONGBAY",
+                    link_regex=r"https://rongbay\.com/Da-Nang/[^\"'<> ]+-raovat-\d+\.html",
+                    process_fn=self._process_rongbay_detail_url,
+                    max_fresh_per_root=20,
+                    max_pages_per_root=5,
+                    max_skip_pages=30,
+                    page_mode="rongbay_trang",
+                ),
+            ),
+        ]
+
+        for domain, extra_defaults, kwargs in portal_specs:
+            roots = self._extract_portal_roots(web_urls, domain, extra_defaults)
+            for root in roots:
+                jobs.append({"kind": "portal", "root": root, "kwargs": kwargs})
+
+        guland_roots = self._extract_portal_roots(
+            web_urls,
+            "guland.vn",
+            [
+                "https://guland.vn/mua-ban-bat-dong-san-da-nang",
+                "https://guland.vn/cho-thue-bat-dong-san-da-nang",
+                "https://guland.vn/mua-ban-bat-dong-san-quan-hai-chau-da-nang",
+                "https://guland.vn/mua-ban-bat-dong-san-quan-son-tra-da-nang",
+                "https://guland.vn/mua-ban-bat-dong-san-quan-thanh-khe-da-nang",
+                "https://guland.vn/mua-ban-bat-dong-san-quan-lien-chieu-da-nang",
+                "https://guland.vn/mua-ban-bat-dong-san-quan-ngu-hanh-son-da-nang",
+                "https://guland.vn/mua-ban-bat-dong-san-quan-cam-le-da-nang",
+                "https://guland.vn/cho-thue-bat-dong-san-quan-hai-chau-da-nang",
+                "https://guland.vn/cho-thue-bat-dong-san-quan-son-tra-da-nang",
+                "https://guland.vn/cho-thue-bat-dong-san-quan-thanh-khe-da-nang",
+                "https://guland.vn/cho-thue-bat-dong-san-quan-lien-chieu-da-nang",
+                "https://guland.vn/cho-thue-bat-dong-san-quan-ngu-hanh-son-da-nang",
+                "https://guland.vn/cho-thue-bat-dong-san-quan-cam-le-da-nang",
+            ],
+        )
+        for root in guland_roots:
+            jobs.append({"kind": "guland", "root": root})
+
+        random.shuffle(jobs)
+        return jobs
+
+    def _run_root_shard(
+        self,
+        worker_idx: int,
+        shard_jobs: List[dict],
+        session_start: float,
+        seen_links: set,
+    ) -> int:
+        worker_tag = f"W{worker_idx}"
+        added_total = 0
+        with ThreadPoolExecutor(max_workers=WEB_DETAIL_WORKERS) as detail_pool:
+            for job in shard_jobs:
+                if is_scan_budget_exhausted(session_start):
+                    break
+                try:
+                    if job["kind"] == "guland":
+                        added_total += self._scan_guland_root(
+                            job["root"], session_start=session_start, worker_tag=worker_tag
+                        )
+                    else:
+                        kw = job["kwargs"]
+                        added_total += self._scan_portal_pages(
+                            roots=[job["root"]],
+                            portal_tag=kw["portal_tag"],
+                            link_regex=kw["link_regex"],
+                            process_fn=kw["process_fn"],
+                            session_start=session_start,
+                            rel_prefix=kw.get("rel_prefix", ""),
+                            max_fresh_per_root=kw.get("max_fresh_per_root", 25),
+                            max_pages_per_root=kw.get("max_pages_per_root", 5),
+                            max_skip_pages=kw.get("max_skip_pages", 15),
+                            page_mode=kw.get("page_mode", "query"),
+                            pool=detail_pool,
+                            seen_links=seen_links,
+                            worker_tag=worker_tag,
+                        )
+                except Exception as e:
+                    print(f"  ⚠️ [{worker_tag}] Lỗi chuyên mục {job['root']}: {e}")
+        return added_total
+
     def chay(self):
         print("=" * 65)
-        print("🚀 KHỞI ĐỘNG BOT SĐT CÁ NHÂN & NHU CẦU ĐÀ NẴNG (TRỪ NHA KHOA / DOANH NGHIỆP)")
+        print(
+            f"🚀 KHỞI ĐỘNG BOT WEB ĐA LUỒNG ({WEB_SHARD_WORKERS} WORKER CHIA CHUYÊN MỤC × {WEB_DETAIL_WORKERS} LUỒNG CHI TIẾT)"
+        )
         print(f"📡 Backend Endpoint: {BACKEND_API_URL}")
         print("=" * 65)
 
@@ -1688,30 +2009,29 @@ class WebAndOSMPhoneCrawler:
             web_urls = sources.get("web_urls") or config.DEFAULT_WEB_URLS
             web_dorks = sources.get("web_dorks") or config.DEFAULT_WEB_DORKS
 
+            all_jobs = self._build_root_jobs(web_urls)
+            num_workers = min(WEB_SHARD_WORKERS, max(1, len(all_jobs)))
+            shards = [all_jobs[i::num_workers] for i in range(num_workers)]
+            seen_links: set = set()
+
+            print(
+                f"\n⚡ [WEB ĐA LUỒNG] Vòng #{pass_idx}: chia {len(all_jobs)} chuyên mục/quận Đà Nẵng cho {num_workers} worker song song."
+            )
+
             tong_moi = 0
-            portal_tasks = [
-                self.quet_homedy_list,
-                self.quet_nhadat247_list,
-                self.quet_batdongsanvn_list,
-                self.quet_cafeland_list,
-                self.quet_phongtro123_list,
-                self.quet_rongbay_list,
-                self.quet_alonhadat_list,
-                self.quet_guland_list,
-                self.quet_bds123_list,
-                self.quet_tromoi_list,
-                self.quet_thuephongtro_list,
-            ]
-            random.shuffle(portal_tasks)
-            with ThreadPoolExecutor(max_workers=6) as pool:
-                futures = [pool.submit(fn, web_urls, session_start) for fn in portal_tasks]
+            with ThreadPoolExecutor(max_workers=num_workers) as pool:
+                futures = [
+                    pool.submit(self._run_root_shard, idx + 1, shard, session_start, seen_links)
+                    for idx, shard in enumerate(shards)
+                    if shard
+                ]
                 for fut in as_completed(futures):
                     try:
                         tong_moi += int(fut.result() or 0)
                     except Exception as e:
-                        print(f"  ⚠️ Lỗi portal: {e}")
+                        print(f"  ⚠️ Lỗi worker Web: {e}")
 
-            # 4. Tìm kiếm bài nhu cầu cá nhân (có cầu dao ngắt nhanh nếu search engine bị giới hạn)
+            # Tìm kiếm bài nhu cầu cá nhân (có cầu dao ngắt nhanh nếu search engine bị giới hạn)
             if sources.get("enable_ddgs_search", True) and not is_scan_budget_exhausted(session_start):
                 tong_moi += self.quet_web_dorks(web_dorks, session_start=session_start, max_dorks_per_pass=6)
 

@@ -3,8 +3,10 @@ import os
 import random
 import re
 import sys
+import threading
 import time
 import urllib.parse
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from typing import Dict, List, Optional, Tuple
 
@@ -32,10 +34,23 @@ try:
 except Exception:
     pass
 
+IS_RENDER = bool(os.getenv("RENDER"))
 BACKEND_API_URL = os.getenv(
     "BACKEND_API_URL",
     f"http://127.0.0.1:{config.PORT}/api/crawler/posts",
 )
+
+
+def parse_fb_cookies(raw: str) -> List[str]:
+    """Hỗ trợ 1 hoặc nhiều cookie Facebook (mỗi dòng 1 cookie acc phụ) để chia cho từng luồng worker."""
+    if not raw:
+        return []
+    cookies: List[str] = []
+    for line in raw.splitlines():
+        s = line.strip()
+        if s and "=" in s and s not in cookies:
+            cookies.append(s)
+    return cookies
 
 
 def extract_group_slug(raw_item: str) -> str:
@@ -336,8 +351,25 @@ def _to_mbasic_url(url: str) -> str:
 
 class FacebookPublicPhoneCrawler:
     def __init__(self):
-        self.client = create_http_client(timeout=15, cookie_store=False)
+        self._tls = threading.local()
+        self._state_lock = threading.Lock()
         self._scanned_comment_urls: set = set()
+
+    @property
+    def client(self):
+        cli = getattr(self._tls, "http_client", None)
+        if cli is None:
+            cli = create_http_client(timeout=15, cookie_store=False)
+            self._tls.http_client = cli
+        return cli
+
+    @property
+    def api_session(self) -> requests.Session:
+        sess = getattr(self._tls, "api_session", None)
+        if sess is None:
+            sess = requests.Session()
+            self._tls.api_session = sess
+        return sess
 
     def gui_bai_viet_ve_backend(
         self,
@@ -357,7 +389,7 @@ class FacebookPublicPhoneCrawler:
             "only_danang": True,
         }
         try:
-            r = requests.post(
+            r = self.api_session.post(
                 BACKEND_API_URL,
                 json=payload,
                 headers={"X-Crawler-Token": config.get_internal_crawler_token()},
@@ -371,7 +403,9 @@ class FacebookPublicPhoneCrawler:
             print(f"⚠️ Lỗi gửi dữ liệu về Backend ({BACKEND_API_URL}): {e}")
             return {"status": "err", "added_phones": 0}
 
-    def _submit_fb_item(self, item: Dict[str, str], slug: str) -> Tuple[int, int]:
+    def _submit_fb_item(
+        self, item: Dict[str, str], slug: str, worker_tag: str = "FB"
+    ) -> Tuple[int, int]:
         is_comment = bool(item.get("is_comment"))
         parent_text = item.get("parent_text") or ""
         gtitle = item.get("group_title") or slug
@@ -405,7 +439,7 @@ class FacebookPublicPhoneCrawler:
             nums = ", ".join(x["phone"] for x in phones)
             icon = "💬 ✅" if is_comment else "✅"
             kind = "từ bình luận" if is_comment else "mới"
-            print(f"  {icon} +{added} SĐT {kind} ({nums}) | {item['author']} | {item['url']}")
+            print(f"  [{worker_tag}] {icon} +{added} SĐT {kind} ({nums}) | {item['author']} | {item['url']}")
         return added, 1
 
     def quet_binh_luan_bai_viet(
@@ -413,25 +447,29 @@ class FacebookPublicPhoneCrawler:
         post: Dict[str, str],
         slug: str,
         fb_cookie: str = "",
-        max_pages: int = 3,
+        max_pages: int = 5,
+        worker_tag: str = "FB",
     ) -> Tuple[int, int]:
         post_url = (post.get("url") or "").strip()
-        if not post_url or post_url in self._scanned_comment_urls:
+        if not post_url:
             return 0, 0
         if not any(seg in post_url for seg in ("/posts/", "/permalink/", "story_fbid=")):
             return 0, 0
-
-        if len(self._scanned_comment_urls) >= 600:
-            self._scanned_comment_urls.clear()
-        self._scanned_comment_urls.add(post_url)
+        with self._state_lock:
+            if post_url in self._scanned_comment_urls:
+                return 0, 0
+            if len(self._scanned_comment_urls) >= 1200:
+                self._scanned_comment_urls.clear()
+            self._scanned_comment_urls.add(post_url)
 
         req_headers = {"Cookie": fb_cookie} if fb_cookie else None
         added_total = 0
         matched_total = 0
         gtitle = post.get("group_title") or slug
         parent_text = post.get("text") or ""
+        found_any_comment = False
 
-        # 1. Nếu có cookie -> đọc đầy đủ các trang bình luận qua mbasic.facebook.com
+        # 1. Nếu có cookie -> đọc đầy đủ các trang bình luận ngay trên mbasic.facebook.com
         if fb_cookie:
             cur_url: Optional[str] = _to_mbasic_url(post_url)
             for _ in range(max_pages):
@@ -442,55 +480,64 @@ class FacebookPublicPhoneCrawler:
                     if resp.status_code != 200 or not resp.text:
                         break
                     comments, next_url = extract_mbasic_post_comments(resp.text, post_url, gtitle, parent_text)
+                    if comments:
+                        found_any_comment = True
                     for c_item in comments:
-                        a, m = self._submit_fb_item(c_item, slug)
+                        a, m = self._submit_fb_item(c_item, slug, worker_tag=worker_tag)
                         added_total += a
                         matched_total += m
                     cur_url = next_url if next_url != cur_url else None
                     if cur_url:
-                        time.sleep(0.4)
+                        time.sleep(0.35)
                 except Exception:
                     break
-            return added_total, matched_total
 
-        # 2. Không có cookie -> thử đọc bình luận SSR nhúng trong trang chi tiết bài viết công khai
-        try:
-            resp = self.client.get(post_url)
-            if resp.status_code == 200 and resp.text:
-                items, _ = extract_public_group_posts(resp.text, f"https://www.facebook.com/groups/{slug}/")
-                for c_item in items:
-                    if not c_item.get("is_comment"):
-                        continue
-                    if not c_item.get("parent_text"):
-                        c_item["parent_text"] = parent_text[:260]
-                    a, m = self._submit_fb_item(c_item, slug)
-                    added_total += a
-                    matched_total += m
-        except Exception:
-            pass
+        # 2. Nếu không có cookie (hoặc mbasic không trả bình luận) -> mở trang bài viết www.facebook.com đọc bình luận SSR nhúng
+        if not fb_cookie or not found_any_comment:
+            try:
+                resp = self.client.get(post_url, headers=req_headers) if req_headers else self.client.get(post_url)
+                if resp.status_code == 200 and resp.text:
+                    items, _ = extract_public_group_posts(resp.text, f"https://www.facebook.com/groups/{slug}/")
+                    for c_item in items:
+                        if not c_item.get("is_comment"):
+                            continue
+                        if not c_item.get("parent_text"):
+                            c_item["parent_text"] = parent_text[:260]
+                        a, m = self._submit_fb_item(c_item, slug, worker_tag=worker_tag)
+                        added_total += a
+                        matched_total += m
+            except Exception:
+                pass
         return added_total, matched_total
 
-    def quet_nhom_cong_khai(self, group_raw: str, fb_cookie: str = "") -> Tuple[int, int]:
+    def quet_nhom_cong_khai(
+        self,
+        group_raw: str,
+        fb_cookie: str = "",
+        worker_tag: str = "FB",
+        session_start: float = 0.0,
+    ) -> Tuple[int, int]:
         slug = extract_group_slug(group_raw)
         if not slug:
             return 0, 0
 
         base_url = f"https://www.facebook.com/groups/{slug}/"
-        mode_tag = "NHÓM FB (COOKIE)" if fb_cookie else "NHÓM FB CÔNG KHAI"
-        print(f"\n🚀 [{mode_tag}] Đang quét bài & bình luận: {slug}")
+        mode_tag = f"{worker_tag}·COOKIE" if fb_cookie else f"{worker_tag}·CÔNG KHAI"
+        print(f"\n🚀 [{mode_tag}] Quét bài + bình luận ngay: {slug}")
         seen_urls = set()
         new_phones_total = 0
         matched_posts_total = 0
         req_headers = {"Cookie": fb_cookie} if fb_cookie else None
-        urls_to_try = (
-            (f"{base_url}?sorting_setting=CHRONOLOGICAL", f"https://mbasic.facebook.com/groups/{slug}")
-            if fb_cookie
-            else (f"{base_url}?sorting_setting=CHRONOLOGICAL",)
-        )
-        posts_for_comments: List[Dict[str, str]] = []
-        max_comment_posts = 12 if fb_cookie else 5
+        urls_to_try = [f"{base_url}?sorting_setting=CHRONOLOGICAL"]
+        if fb_cookie:
+            urls_to_try.append(f"https://mbasic.facebook.com/groups/{slug}")
 
-        for view_url in urls_to_try:
+        mbasic_pages_left = 2 if fb_cookie else 0
+
+        while urls_to_try:
+            if session_start and is_scan_budget_exhausted(session_start):
+                break
+            view_url = urls_to_try.pop(0)
             try:
                 resp = self.client.get(view_url, headers=req_headers) if req_headers else self.client.get(view_url)
                 if resp.status_code != 200 or not resp.text:
@@ -499,39 +546,55 @@ class FacebookPublicPhoneCrawler:
                 if "mbasic.facebook.com" in view_url:
                     posts = extract_mbasic_group_posts(resp.text, base_url)
                     is_gated = not posts and ("login" in resp.text[:4000].lower())
+                    # Theo phân trang "Xem thêm bài viết" trên mbasic khi có cookie
+                    if posts and mbasic_pages_left > 1:
+                        mbasic_pages_left -= 1
+                        soup_pg = BeautifulSoup(resp.text, "html.parser")
+                        for a_more in soup_pg.find_all("a", href=True):
+                            lbl = a_more.get_text(" ", strip=True).lower()
+                            if any(k in lbl for k in ("xem thêm bài viết", "see more posts")):
+                                nxt = urllib.parse.urljoin("https://mbasic.facebook.com", a_more["href"])
+                                if nxt != view_url:
+                                    urls_to_try.append(nxt)
+                                break
                 else:
                     posts, is_gated = extract_public_group_posts(resp.text, base_url)
 
                 if is_gated and not posts:
                     if not fb_cookie:
-                        print(f"  🔒 Nhóm '{slug}' yêu cầu đăng nhập — cần nhập FB Cookie trong Nguồn & Nhật ký.")
+                        print(f"  [{worker_tag}] 🔒 Nhóm '{slug}' khóa đăng nhập — cần dán FB Cookie trong Nguồn & Nhật ký.")
                         return 0, 0
                     continue
 
                 posts.sort(key=lambda item: item.get("time") or "", reverse=True)
 
+                # Quét từng bài viết -> đọc bình luận của chính bài đó NGAY LẬP TỨC (không giới hạn số bài)
                 for p in posts:
+                    if session_start and is_scan_budget_exhausted(session_start):
+                        break
                     if p["url"] in seen_urls:
                         continue
                     seen_urls.add(p["url"])
 
-                    added, matched = self._submit_fb_item(p, slug)
+                    added, matched = self._submit_fb_item(p, slug, worker_tag=worker_tag)
                     new_phones_total += added
                     matched_posts_total += matched
 
-                    # Gom các bài viết chính (kể cả bài hỏi không chứa SĐT) để mở đọc bình luận bên dưới
-                    if not p.get("is_comment") and len(posts_for_comments) < max_comment_posts:
-                        posts_for_comments.append(p)
+                    if not p.get("is_comment"):
+                        c_added, c_matched = self.quet_binh_luan_bai_viet(
+                            p,
+                            slug,
+                            fb_cookie=fb_cookie,
+                            max_pages=5 if fb_cookie else 1,
+                            worker_tag=worker_tag,
+                        )
+                        new_phones_total += c_added
+                        matched_posts_total += c_matched
             except Exception as e:
-                print(f"  ⚠️ Lỗi quét {slug}: {e}")
-
-        for p in posts_for_comments:
-            c_added, c_matched = self.quet_binh_luan_bai_viet(p, slug, fb_cookie=fb_cookie, max_pages=3)
-            new_phones_total += c_added
-            matched_posts_total += c_matched
+                print(f"  ⚠️ [{worker_tag}] Lỗi quét {slug}: {e}")
 
         if matched_posts_total == 0:
-            print(f"  ℹ️ Không tìm thấy bài hoặc bình luận mới chứa SĐT Đà Nẵng tại {slug}.")
+            print(f"  [{worker_tag}] ℹ️ Không có bài/bình luận mới chứa SĐT Đà Nẵng tại {slug}.")
         return new_phones_total, matched_posts_total
 
     def fetch_public_post_text(self, url: str) -> Tuple[str, str]:
@@ -566,8 +629,7 @@ class FacebookPublicPhoneCrawler:
     def _build_extended_fb_dorks(self, base_dorks: List[str]) -> List[str]:
         demand_phrases = [
             "cần tìm xe ghép", "tìm xe ghép", "cần xe tiện chuyến", "cần 1 ghế", "cần 2 ghế", "ai có xe",
-            "cần làm nail", "xin review nail", "tìm chỗ làm nail",
-            "xin review spa", "cần tìm spa", "xin review thẩm mỹ", "tìm chỗ nối mi", "tìm chỗ gội đầu",
+            "cần làm nail", "xin review nail", "tìm chỗ làm nail", "tìm chỗ nối mi", "tìm chỗ gội đầu",
             "chính chủ bán nhà", "chính chủ bán đất", "cần mua nhà", "cần mua đất", "cho thuê chính chủ",
             "thanh lý", "pass lại", "bán xe chính chủ", "tìm phòng trọ", "ở ghép",
         ]
@@ -575,11 +637,11 @@ class FacebookPublicPhoneCrawler:
             "0905", "0935", "090", "091", "093", "096", "097", "098",
             "089", "088", "086", "070", "076", "077", "079", "035", "038", "039",
         ]
-        out = list(base_dorks)
+        out = [d for d in base_dorks if d and not is_dental_contact(d)]
         seen = set(out)
         for phrase in demand_phrases:
             for p in random.sample(prefixes, min(2, len(prefixes))):
-                d = f'site:facebook.com/groups "Đà Nẵng" "{phrase}" "{p}" -nha-khoa'
+                d = f'site:facebook.com/groups "Đà Nẵng" "{phrase}" "{p}" -nha-khoa -tham-my'
                 if d not in seen:
                     seen.add(d)
                     out.append(d)
@@ -629,7 +691,6 @@ class FacebookPublicPhoneCrawler:
                                 continue
                             seen_urls.add(href)
 
-                            # Chỉ đọc snippet công khai từ công cụ tìm kiếm để tránh bị Meta rate-limit IP
                             title = r.get("title", "")
                             snippet = r.get("body", "")
                             if is_dental_contact(title, snippet, "", href):
@@ -665,11 +726,44 @@ class FacebookPublicPhoneCrawler:
 
         return new_phones_total, matched_posts
 
+    def _run_group_shard(
+        self,
+        worker_idx: int,
+        shard_slugs: List[str],
+        fb_cookie: str,
+        session_start: float,
+        scanned_slugs: set,
+        productive_slugs: List[str],
+    ) -> Tuple[int, int]:
+        worker_tag = f"FB-W{worker_idx}"
+        added_total = 0
+        matched_total = 0
+        for slug in shard_slugs:
+            if is_scan_budget_exhausted(session_start):
+                break
+            with self._state_lock:
+                if slug in scanned_slugs:
+                    continue
+                scanned_slugs.add(slug)
+            new_p, posts_cnt = self.quet_nhom_cong_khai(
+                slug, fb_cookie=fb_cookie, worker_tag=worker_tag, session_start=session_start
+            )
+            added_total += new_p
+            matched_total += posts_cnt
+            if new_p > 0 or posts_cnt > 0:
+                with self._state_lock:
+                    if slug not in productive_slugs:
+                        productive_slugs.append(slug)
+                        if len(productive_slugs) > 30:
+                            productive_slugs.pop(0)
+            time.sleep((0.9 + random.uniform(0.0, 0.5)) if fb_cookie else 0.4)
+        return added_total, matched_total
+
     def chay(self):
         print("=" * 65)
-        print("🚀 KHỞI ĐỘNG BOT FACEBOOK ĐÀ NẴNG (BÀI VIẾT + BÌNH LUẬN + XOAY CHIỀU NHÓM)")
+        print("🚀 KHỞI ĐỘNG BOT FACEBOOK ĐA LUỒNG (CHIA NHÓM + QUÉT BÌNH LUẬN NGAY TỪNG BÀI)")
         print(f"📡 Backend Endpoint: {BACKEND_API_URL}")
-        print("🔓 Chế độ: Tự động xoay chiều & xáo trộn nhóm mỗi vòng (hỗ trợ Cookie acc phụ nếu đã cấu hình)")
+        print("🔓 Chế độ: Tự động chia nhóm cho nhiều worker song song (hỗ trợ nhiều Cookie acc phụ mỗi dòng 1 cookie)")
         print("=" * 65)
 
         session_start = time.time()
@@ -679,7 +773,8 @@ class FacebookPublicPhoneCrawler:
             pass_idx += 1
             sources = config.load_crawler_sources()
             groups = sources.get("fb_groups") or config.DEFAULT_FB_GROUPS
-            fb_cookie = (sources.get("fb_cookie") or os.getenv("FB_COOKIE") or "").strip()
+            raw_cookie = (sources.get("fb_cookie") or os.getenv("FB_COOKIE") or "").strip()
+            cookies = parse_fb_cookies(raw_cookie)
             dorks = sources.get("fb_dorks") or config.DEFAULT_FB_DORKS
             enable_ddgs = bool(sources.get("enable_ddgs_search", True))
 
@@ -699,7 +794,6 @@ class FacebookPublicPhoneCrawler:
                 raw_slugs = raw_slugs[offset:] + raw_slugs[:offset]
             random.shuffle(raw_slugs)
 
-            # Đưa xen kẽ tối đa 5 nhóm vừa ra số ở vòng trước để duy trì luồng mới mà vẫn xoay vòng hết nhóm
             hot = [s for s in productive_slugs if s in seen_init]
             random.shuffle(hot)
             ordered_slugs: List[str] = []
@@ -712,28 +806,49 @@ class FacebookPublicPhoneCrawler:
                 if s not in ordered_slugs:
                     ordered_slugs.append(s)
 
-            preview = ", ".join(ordered_slugs[:4])
-            print(f"\n🔀 [XOAY CHIỀU NHÓM FB] Vòng #{pass_idx}: xáo trộn {len(ordered_slugs)} nhóm (mở đầu: {preview}...)")
+            env_workers = int(os.getenv("FB_WORKERS", "0") or 0)
+            if env_workers > 0:
+                num_workers = env_workers
+            elif len(cookies) >= 2:
+                num_workers = min(len(cookies), 3 if IS_RENDER else 6)
+            elif len(cookies) == 1:
+                num_workers = 2 if IS_RENDER else 3
+            else:
+                num_workers = 2 if IS_RENDER else 5
+            num_workers = min(max(1, num_workers), max(1, len(ordered_slugs)))
+
+            shards = [ordered_slugs[i::num_workers] for i in range(num_workers)]
+            cookie_info = f"{len(cookies)} cookie" if cookies else "chế độ công khai"
+            print(
+                f"\n⚡ [FB ĐA LUỒNG] Vòng #{pass_idx}: chia {len(ordered_slugs)} nhóm cho {num_workers} worker "
+                f"({cookie_info}, quét bình luận ngay từng bài)..."
+            )
 
             tong_sdt_moi = 0
             tong_bai_match = 0
-            scanned_slugs = set()
+            scanned_slugs: set = set()
 
-            for slug in ordered_slugs:
-                if is_scan_budget_exhausted(session_start):
-                    break
-                if slug in scanned_slugs:
-                    continue
-                scanned_slugs.add(slug)
-                new_p, posts_cnt = self.quet_nhom_cong_khai(slug, fb_cookie=fb_cookie)
-                tong_sdt_moi += new_p
-                tong_bai_match += posts_cnt
-                if new_p > 0 or posts_cnt > 0:
-                    if slug not in productive_slugs:
-                        productive_slugs.append(slug)
-                        if len(productive_slugs) > 30:
-                            productive_slugs.pop(0)
-                time.sleep(0.8)
+            with ThreadPoolExecutor(max_workers=num_workers) as pool:
+                futures = [
+                    pool.submit(
+                        self._run_group_shard,
+                        idx + 1,
+                        shard,
+                        cookies[idx % len(cookies)] if cookies else "",
+                        session_start,
+                        scanned_slugs,
+                        productive_slugs,
+                    )
+                    for idx, shard in enumerate(shards)
+                    if shard
+                ]
+                for fut in as_completed(futures):
+                    try:
+                        a, m = fut.result()
+                        tong_sdt_moi += a
+                        tong_bai_match += m
+                    except Exception as e:
+                        print(f"  ⚠️ Lỗi worker Facebook: {e}")
 
             if enable_ddgs and not is_scan_budget_exhausted(session_start):
                 new_p, posts_cnt = self.quet_search_cong_khai(
@@ -747,7 +862,7 @@ class FacebookPublicPhoneCrawler:
             )
             if is_scan_budget_exhausted(session_start):
                 break
-            time.sleep(10)
+            time.sleep(8)
 
         print("\n⏱️ Đã hết thời gian quét cấu hình — Bot Facebook dừng phiên.")
         while is_scan_budget_exhausted(session_start):
