@@ -654,7 +654,7 @@
       </div>
 
       <div class="table-filters">
-        <input type="text" id="searchBox" placeholder="Tìm tên, SĐT..." oninput="applyFilters()" style="width:210px;">
+        <input type="search" id="searchBox" name="radar_filter_q" autocomplete="off" spellcheck="false" placeholder="Tìm tên, SĐT..." oninput="applyFilters()" style="width:210px;">
         <select id="filterExported" onchange="applyFilters()" style="font-weight:700;">
           <option value="UNEXPORTED" selected>Chưa xuất (0)</option>
           <option value="EXPORTED">Đã xuất (0)</option>
@@ -714,7 +714,7 @@
       </div>
       <div style="margin-bottom:14px;">
         <label class="field-label">Cookie Facebook (tùy chọn — dán cookie acc phụ để quét được các nhóm khóa đăng nhập):</label>
-        <input id="cfgFbCookie" type="password" placeholder="c_user=...; xs=...; (để trống nếu chỉ quét công khai)" style="width:100%;" autocomplete="off">
+        <textarea id="cfgFbCookie" rows="2" placeholder="c_user=...; xs=...; (để trống nếu chỉ quét công khai)" style="width:100%; min-height:46px; font-family:monospace; font-size:12px;" autocomplete="off" spellcheck="false"></textarea>
       </div>
       <div style="margin-bottom:14px;">
         <label class="field-label">Từ khóa Threads Đà Nẵng (mỗi dòng 1 từ khóa):</label>
@@ -1021,10 +1021,17 @@ function formatPostTime(ts) {
 function renderTable() {
   const tbody = document.getElementById("phoneTableBody");
   const expMode = (document.getElementById("filterExported") || {}).value || "UNEXPORTED";
+  const q = ((document.getElementById("searchBox") || {}).value || "").trim();
+  const dist = (document.getElementById("filterDistrict") || {}).value || "ALL";
   if (filteredRecords.length === 0) {
-    const emptyMsg = (allRecords.length > 0 && expMode === "UNEXPORTED")
-      ? `Toàn bộ <strong>${allRecords.length.toLocaleString()}</strong> SĐT hiện có đã được xuất!<br><span style="display:inline-block; margin-top:8px;">Đợi Bot quét thêm số mới, chọn <strong>Đã xuất / Tất cả</strong>, hoặc <button class="btn btn-amber-soft" style="height:30px; padding:0 12px; margin-left:4px;" onclick="resetExportedMarks()">↺ Đưa về Chưa xuất để tải lại</button></span>`
-      : `Chưa có số điện thoại cá nhân nào ở mục này. Bấm <strong>▶ Bật Bot Quét</strong> để thu thập dữ liệu tại Đà Nẵng.`;
+    let emptyMsg;
+    if (q || dist !== "ALL") {
+      emptyMsg = `Không tìm thấy SĐT nào khớp bộ lọc hiện tại${q ? ` (từ khóa: <strong>${escapeHtml(q)}</strong>)` : ""}.`;
+    } else if (allRecords.length > 0 && expMode === "UNEXPORTED") {
+      emptyMsg = `Toàn bộ <strong>${allRecords.length.toLocaleString()}</strong> SĐT hiện có đã được xuất!<br><span style="display:inline-block; margin-top:8px;">Đợi Bot quét thêm số mới, chọn <strong>Đã xuất / Tất cả</strong>, hoặc <button class="btn btn-amber-soft" style="height:30px; padding:0 12px; margin-left:4px;" onclick="resetExportedMarks()">↺ Đưa về Chưa xuất để tải lại</button></span>`;
+    } else {
+      emptyMsg = `Chưa có số điện thoại cá nhân nào ở mục này. Bấm <strong>▶ Bật Bot Quét</strong> để thu thập dữ liệu tại Đà Nẵng.`;
+    }
     tbody.innerHTML = `<tr><td colspan="4" style="text-align:center; color:var(--muted); padding:44px;">${emptyMsg}</td></tr>`;
     document.getElementById("pageInfo").textContent = "Hiển thị toàn bộ 0 số";
     return;
