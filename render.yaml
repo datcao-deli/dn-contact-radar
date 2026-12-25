@@ -18,5 +18,21 @@ services:
         sync: false
       - key: MYSQL_DB
         value: dn_phones_db
+      - key: MYSQL_FALLBACK_HOST
+        sync: false
+      - key: MYSQL_FALLBACK_PORT
+        value: "4000"
+      - key: MYSQL_FALLBACK_USER
+        sync: false
+      - key: MYSQL_FALLBACK_PASSWORD
+        sync: false
+      - key: MYSQL_FALLBACK_DB
+        value: dn_phones_db
+      - key: NODE_INDEX
+        value: "0"
+      - key: NODE_TOTAL
+        value: "1"
+      - key: ENABLE_KEEP_ALIVE
+        value: "1"
       - key: PING_URL
         sync: false

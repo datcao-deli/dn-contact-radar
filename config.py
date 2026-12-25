@@ -42,12 +42,71 @@ def get_internal_crawler_token() -> str:
     return _hmac.new(SESSION_SECRET.encode("utf-8"), b"internal_crawler", _hashlib.sha256).hexdigest()
 
 MYSQL_HOST = os.getenv("MYSQL_HOST", "").strip()
-_is_remote_mysql = bool(MYSQL_HOST and MYSQL_HOST not in ("127.0.0.1", "localhost"))
-DB_TYPE = os.getenv("DB_TYPE", "mysql" if _is_remote_mysql else "sqlite").lower()
-MYSQL_PORT = int(os.getenv("MYSQL_PORT", "4000" if _is_remote_mysql else "3306"))
+MYSQL_FALLBACK_HOST = os.getenv("MYSQL_FALLBACK_HOST", "").strip()
+_has_any_remote_mysql = any(
+    h and h not in ("127.0.0.1", "localhost")
+    for h in (MYSQL_HOST, MYSQL_FALLBACK_HOST, os.getenv("MYSQL_2_HOST", "").strip())
+)
+DB_TYPE = os.getenv("DB_TYPE", "mysql" if _has_any_remote_mysql else "sqlite").lower()
+MYSQL_PORT = int(os.getenv("MYSQL_PORT", "4000" if _has_any_remote_mysql else "3306"))
 MYSQL_USER = os.getenv("MYSQL_USER", "root")
 MYSQL_PASSWORD = os.getenv("MYSQL_PASSWORD", "")
 MYSQL_DB = os.getenv("MYSQL_DB", "dn_phones_db")
+
+# Phân chia tải khi chạy song song nhiều cụm Render (vd: Render #1 đặt NODE_INDEX=0 NODE_TOTAL=2, Render #2 đặt NODE_INDEX=1 NODE_TOTAL=2)
+NODE_TOTAL = max(1, int(os.getenv("NODE_TOTAL", "1") or 1))
+NODE_INDEX = max(0, min(NODE_TOTAL - 1, int(os.getenv("NODE_INDEX", "0") or 0)))
+
+
+def get_mysql_targets() -> list:
+    """Trả về danh sách các cụm MySQL/TiDB theo thứ tự ưu tiên (chính -> dự phòng/song song)."""
+    targets = []
+    seen = set()
+
+    def _add(name: str, host: str, port_raw, user: str, password: str, database: str):
+        h = (host or "").strip()
+        u = (user or "").strip()
+        if not h or not u:
+            return
+        try:
+            p = int(port_raw or (4000 if h not in ("127.0.0.1", "localhost") else 3306))
+        except Exception:
+            p = 4000
+        db_name = (database or MYSQL_DB or "dn_phones_db").strip()
+        sig = (h.lower(), p, u, db_name)
+        if sig in seen:
+            return
+        seen.add(sig)
+        targets.append(
+            {
+                "name": name,
+                "host": h,
+                "port": p,
+                "user": u,
+                "password": password or "",
+                "database": db_name,
+            }
+        )
+
+    _add("primary", MYSQL_HOST, os.getenv("MYSQL_PORT", ""), MYSQL_USER, MYSQL_PASSWORD, MYSQL_DB)
+    _add(
+        "fallback",
+        MYSQL_FALLBACK_HOST,
+        os.getenv("MYSQL_FALLBACK_PORT", "4000"),
+        os.getenv("MYSQL_FALLBACK_USER", ""),
+        os.getenv("MYSQL_FALLBACK_PASSWORD", ""),
+        os.getenv("MYSQL_FALLBACK_DB", MYSQL_DB),
+    )
+    for idx in range(2, 6):
+        _add(
+            f"node{idx}",
+            os.getenv(f"MYSQL_{idx}_HOST", ""),
+            os.getenv(f"MYSQL_{idx}_PORT", "4000"),
+            os.getenv(f"MYSQL_{idx}_USER", ""),
+            os.getenv(f"MYSQL_{idx}_PASSWORD", ""),
+            os.getenv(f"MYSQL_{idx}_DB", MYSQL_DB),
+        )
+    return targets
 
 FACEBOOK_SUPERVISOR_PID = os.path.join(LOGS_DIR, ".facebook_crawler_supervisor.pid")
 FACEBOOK_CRAWLER_LOG = os.path.join(LOGS_DIR, "facebook_crawler.log")

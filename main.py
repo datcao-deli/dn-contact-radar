@@ -52,6 +52,8 @@ def _deferred_boot_tasks():
     removed_other = database.cleanup_out_of_province_phones()
     if removed_other:
         print(f"🧹 Đã dọn {removed_other} SĐT ngoài tỉnh khỏi danh sách Đà Nẵng.", flush=True)
+    if len(config.get_mysql_targets()) >= 2:
+        database.sync_peer_tidb_clusters()
     giam_sat_va_tu_phuc_hoi_crawler()
 
 
@@ -65,6 +67,15 @@ def start_scheduler():
         coalesce=True,
         misfire_grace_time=3600,
     )
+    if len(config.get_mysql_targets()) >= 2:
+        scheduler.add_job(
+            database.sync_peer_tidb_clusters,
+            "interval",
+            minutes=15,
+            id="sync_peer_tidb",
+            coalesce=True,
+            misfire_grace_time=1800,
+        )
     if os.getenv("ENABLE_KEEP_ALIVE") == "1":
         scheduler.add_job(
             keep_alive_render_anti_sleep,
@@ -90,6 +101,8 @@ def health():
     return {
         "status": "ok",
         "timestamp": datetime.now().isoformat(timespec="seconds"),
+        "node": {"index": config.NODE_INDEX, "total": config.NODE_TOTAL},
+        "db_cluster": database.get_active_db_info(),
         "crawlers": get_all_crawlers_status(),
         "db_stats": database.get_db_stats(),
     }

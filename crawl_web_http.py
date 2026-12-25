@@ -1951,6 +1951,10 @@ class WebAndOSMPhoneCrawler:
         for root in guland_roots:
             jobs.append({"kind": "guland", "root": root})
 
+        if config.NODE_TOTAL > 1:
+            jobs.sort(key=lambda j: j["root"])
+            jobs = jobs[config.NODE_INDEX::config.NODE_TOTAL]
+
         random.shuffle(jobs)
         return jobs
 

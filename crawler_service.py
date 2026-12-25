@@ -242,14 +242,31 @@ def giam_sat_va_tu_phuc_hoi_crawler() -> None:
 
 
 def keep_alive_render_anti_sleep() -> None:
-    explicit_ping = (os.getenv("PING_URL") or os.getenv("RENDER_EXTERNAL_URL") or "").strip()
-    if not explicit_ping:
+    raw_urls = ",".join(
+        part for part in (
+            os.getenv("PING_URL", ""),
+            os.getenv("PEER_PING_URL", ""),
+            os.getenv("RENDER_EXTERNAL_URL", ""),
+        )
+        if part and part.strip()
+    )
+    targets = []
+    seen = set()
+    for item in raw_urls.split(","):
+        u = item.strip()
+        if not u or not u.startswith("http"):
+            continue
+        target_url = u if u.endswith("/api/health") else u.rstrip("/") + "/api/health"
+        if target_url not in seen:
+            seen.add(target_url)
+            targets.append(target_url)
+    if not targets:
         return
-    target_url = explicit_ping if explicit_ping.endswith("/api/health") else explicit_ping.rstrip("/") + "/api/health"
-    try:
-        import urllib.request
-        req = urllib.request.Request(target_url, headers={"User-Agent": "DNContactRadar-AntiSleep/1.0"})
-        with urllib.request.urlopen(req, timeout=15) as resp:
-            print(f"[{datetime.now().isoformat(timespec='seconds')}] 💓 Anti-Sleep Ping -> {target_url} (HTTP {resp.status})", flush=True)
-    except Exception as e:
-        print(f"[{datetime.now().isoformat(timespec='seconds')}] ⚠️ Anti-Sleep Ping lỗi: {e}", flush=True)
+    import urllib.request
+    for target_url in targets:
+        try:
+            req = urllib.request.Request(target_url, headers={"User-Agent": "DNContactRadar-AntiSleep/1.0"})
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                print(f"[{datetime.now().isoformat(timespec='seconds')}] 💓 Anti-Sleep Ping -> {target_url} (HTTP {resp.status})", flush=True)
+        except Exception as e:
+            print(f"[{datetime.now().isoformat(timespec='seconds')}] ⚠️ Anti-Sleep Ping lỗi ({target_url}): {e}", flush=True)

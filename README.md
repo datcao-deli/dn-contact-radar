@@ -142,19 +142,45 @@ Hệ thống tự nhận diện chạy **Local (máy cá nhân)** hay **Render F
 
 ---
 
-## 6. Deploy lên Render Free + TiDB Cloud (tùy chọn)
+## 6. Deploy lên Render Free + TiDB Cloud (chạy 1 cụm hoặc nối song song 2+ tài khoản)
 
 File cấu hình sẵn nằm ở `render.yaml` và mẫu biến môi trường ở `.env.example`.
+
+### 6.1. Chạy 1 cụm cơ bản
 1. Tạo tài khoản **TiDB Cloud Serverless** (miễn phí) để lưu dữ liệu vĩnh viễn không bị mất khi Render khởi động lại.
 2. Trên **Render.com** → tạo **Web Service** nối với repo GitHub này:
    - Build Command: `pip install -r requirements.txt`
    - Start Command: `python main.py`
 3. Thêm các Environment Variables trên Render:
-   - `PYTHON_VERSION=3.11.9`
-   - `DB_TYPE=mysql`
+   - `PYTHON_VERSION=3.11.9`, `DB_TYPE=mysql`
    - `MYSQL_HOST`, `MYSQL_PORT=4000`, `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_DB=dn_phones_db`
    - `ADMIN_USER`, `ADMIN_PASSWORD`
-   - `PING_URL=https://<ten-app-cua-ban>.onrender.com` và `ENABLE_KEEP_ALIVE=1` (chống ngủ đông).
+   - `ENABLE_KEEP_ALIVE=1`, `PING_URL=https://<ten-app-cua-ban>.onrender.com`
+
+### 6.2. Nối 2 tài khoản Render + 2 tài khoản TiDB chạy song song & tự chuyển dự phòng (vượt trần Free tier)
+Hệ thống hỗ trợ nối cùng lúc **2+ tài khoản TiDB** và **2+ tài khoản Render** từ **cùng 1 repo GitHub**:
+
+1. **Đổ trước danh sách `Đã xuất` từ MacBook lên TiDB #2 mới** (1 lần duy nhất để cụm #2 không xuất trùng):
+   - Tạo file `.env.tidb.2` trên máy (cùng định dạng `.env.tidb`, điền thông tin TiDB #2).
+   - Chạy:
+     ```bash
+     .venv/bin/python sync_db_to_tidb.py --env .env.tidb.2
+     ```
+2. **Trên Render #1 (tài khoản cũ)** — đặt Environment Variables:
+   - `MYSQL_HOST/USER/PASSWORD` = **TiDB #1** (chính)
+   - `MYSQL_FALLBACK_HOST/USER/PASSWORD` = **TiDB #2** (dự phòng + đồng bộ 2 chiều mỗi 15 phút)
+   - `NODE_INDEX=0`, `NODE_TOTAL=2` (tự nhận nửa nguồn đầu, không cào trùng Render #2)
+   - `ENABLE_KEEP_ALIVE=1`, `PING_URL=https://<render-1>.onrender.com,https://<render-2>.onrender.com`
+3. **Trên Render #2 (tài khoản mới)** — nối **cùng repo GitHub này**, đặt Environment Variables:
+   - `MYSQL_HOST/USER/PASSWORD` = **TiDB #2** (chính)
+   - `MYSQL_FALLBACK_HOST/USER/PASSWORD` = **TiDB #1** (dự phòng + đồng bộ 2 chiều mỗi 15 phút)
+   - `NODE_INDEX=1`, `NODE_TOTAL=2` (tự nhận nửa nguồn còn lại)
+   - `ENABLE_KEEP_ALIVE=1`, `PING_URL=https://<render-2>.onrender.com,https://<render-1>.onrender.com`
+4. **Cơ chế hoạt động tự động**:
+   - Khi **cả 2 TiDB còn hạn mức**: Render #1 ghi TiDB #1, Render #2 ghi TiDB #2, cứ 15 phút tự đồng bộ SĐT mới và trạng thái `Đã xuất` qua lại giữa 2 TiDB.
+   - Khi **1 TiDB hết hạn mức Free (50M RU)**: cả 2 Render tự chuyển mạch sang cụm TiDB còn lại (`🔀 tự động chuyển sang TiDB dự phòng`) mà không sập web; khi đầu tháng TiDB cũ reset hạn mức sẽ tự hồi lại.
+   - Khi **1 Render hết 750 giờ/tháng**: Render còn lại vẫn chạy độc lập và vẫn xem/xuất được toàn bộ dữ liệu.
+   - Trên MacBook, `tidb_pull.py` tự quét tất cả file `.env.tidb*` (`.env.tidb`, `.env.tidb.2`, ...) kéo gom về `macbook/dn_phones.db` và tự bỏ qua cụm nào đang hết quota.
 
 ---
 

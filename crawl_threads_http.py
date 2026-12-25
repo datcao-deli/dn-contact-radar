@@ -213,6 +213,9 @@ class ThreadsPublicPhoneCrawler:
             if q not in seen:
                 seen.add(q)
                 out.append(q)
+        if config.NODE_TOTAL > 1:
+            out.sort()
+            out = out[config.NODE_INDEX::config.NODE_TOTAL]
         random.shuffle(out)
         return out
 

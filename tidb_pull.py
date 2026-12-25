@@ -20,13 +20,23 @@ POST = "nguon source_ref author noi_dung_tho post_url thoi_gian_tao phones_extra
 PHONE = "phone prefix carrier phone_type district location source source_url author post_id status published_at exported_at created_at updated_at".split()
 
 
-def fetch(since):
-    env = dotenv_values(ROOT / ".env.tidb", interpolate=False)
-    if env["MYSQL_DB"] != "dn_phones_db" or not env["MYSQL_HOST"].endswith(".tidbcloud.com"):
-        raise ValueError("Unexpected database")
-    with pymysql.connect(host=env["MYSQL_HOST"], port=int(env["MYSQL_PORT"]),
+def discover_tidb_env_files():
+    files = sorted(
+        p for p in ROOT.glob(".env.tidb*")
+        if p.is_file() and not p.name.endswith(".example")
+    )
+    return files
+
+
+def fetch(env_path, since):
+    env = dotenv_values(env_path, interpolate=False)
+    host = (env.get("MYSQL_HOST") or "").strip()
+    db_name = (env.get("MYSQL_DB") or "dn_phones_db").strip()
+    if db_name != "dn_phones_db" or not host.endswith(".tidbcloud.com"):
+        raise ValueError(f"Unexpected database in {env_path.name}")
+    with pymysql.connect(host=host, port=int(env.get("MYSQL_PORT") or 4000),
                          user=env["MYSQL_USER"], password=env["MYSQL_PASSWORD"],
-                         database=env["MYSQL_DB"], charset="utf8mb4", ssl_ca=certifi.where(),
+                         database=db_name, charset="utf8mb4", ssl_ca=certifi.where(),
                          ssl_verify_cert=True, ssl_verify_identity=True, connect_timeout=10,
                          read_timeout=60, write_timeout=15, cursorclass=pymysql.cursors.DictCursor) as conn:
         with conn.cursor() as cur:
@@ -35,7 +45,7 @@ def fetch(since):
             cur.execute("SELECT id," + ",".join(POST) + " FROM raw_posts WHERE created_at >= %s ORDER BY id", (since,))
             posts = cur.fetchall()
             cur.execute("SELECT " + ",".join(PHONE) + " FROM phones WHERE updated_at >= %s", (since,))
-            return posts, cur.fetchall(), cutoff.isoformat()
+            return host, posts, cur.fetchall(), cutoff.isoformat()
 
 
 def backup(path):
@@ -54,10 +64,13 @@ def insert_row(db, table, fields, row, suffix=""):
     return db.execute(sql + suffix, [row[k] for k in fields]).lastrowid
 
 
-def sync(path=DB):
+def sync_one(env_path, path=DB):
+    env = dotenv_values(env_path, interpolate=False)
+    host = (env.get("MYSQL_HOST") or "").strip()
+    cursor_key = "tidb_since" if env_path.name == ".env.tidb" else f"tidb_since:{host}"
     with closing(sqlite3.connect(path.as_uri() + "?mode=rw", uri=True, timeout=20)) as db:
-        state = db.execute("SELECT meta_value FROM crawler_meta WHERE meta_key='tidb_since'").fetchone()
-        posts, phones, cutoff = fetch(state[0] if state else "")
+        state = db.execute("SELECT meta_value FROM crawler_meta WHERE meta_key=?", (cursor_key,)).fetchone()
+        host, posts, phones, cutoff = fetch(env_path, state[0] if state else "")
         with db:
             db.execute("BEGIN IMMEDIATE")
             snapshot = backup(path) if posts or phones else None
@@ -87,16 +100,32 @@ def sync(path=DB):
                       (COALESCE(phones.exported_at,'')='' AND excluded.exported_at<>'')
                 """)
             changes = db.total_changes - before
-            db.execute("INSERT OR REPLACE INTO crawler_meta VALUES ('tidb_since',?,?)",
-                       (cutoff, datetime.now(VN).isoformat()))
+            db.execute("INSERT OR REPLACE INTO crawler_meta VALUES (?,?,?)",
+                       (cursor_key, cutoff, datetime.now(VN).isoformat()))
         if snapshot:
             for old in sorted(snapshot.parent.glob("before-tidb-*.db"))[:-7]:
                 old.unlink()
-        print(f"{cutoff} TiDB: {len(posts)} bài đọc, {len(phones)} liên hệ đọc, {changes} liên hệ thay đổi", flush=True)
+        print(f"{cutoff} TiDB[{env_path.name}]: {len(posts)} bài đọc, {len(phones)} liên hệ đọc, {changes} liên hệ thay đổi", flush=True)
+
+
+def sync(path=DB):
+    env_files = discover_tidb_env_files()
+    if not env_files:
+        return 0
+    any_ok = False
+    for env_path in env_files:
+        try:
+            sync_one(env_path, path=path)
+            any_ok = True
+        except Exception as exc:
+            code = exc.args[0] if exc.args and isinstance(exc.args[0], int) else "-"
+            reason = "hết hạn mức" if "quota" in str(exc).lower() else type(exc).__name__
+            print(datetime.now(VN).isoformat(), f"TiDB[{env_path.name}]:", reason, code, flush=True)
+    return 0 if any_ok else 1
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Đồng bộ TiDB về SQLite trên MacBook")
+    parser = argparse.ArgumentParser(description="Đồng bộ một hoặc nhiều cụm TiDB (.env.tidb*) về SQLite trên MacBook")
     parser.add_argument("--watch", type=int, help="PID máy chủ cần theo dõi")
     args = parser.parse_args()
     os.umask(0o077)
@@ -109,8 +138,7 @@ def main():
             try:
                 with (LOCAL / "logs" / "tidb-merge.lock").open("a") as merge_lock:
                     fcntl.flock(merge_lock, fcntl.LOCK_EX)
-                    sync()
-                result = 0
+                    result = sync()
             except Exception as exc:
                 code = exc.args[0] if exc.args and isinstance(exc.args[0], int) else "-"
                 reason = "hết hạn mức" if "quota" in str(exc).lower() else type(exc).__name__

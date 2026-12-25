@@ -787,6 +787,10 @@ class FacebookPublicPhoneCrawler:
                     seen_init.add(sl)
                     raw_slugs.append(sl)
 
+            if config.NODE_TOTAL > 1:
+                raw_slugs.sort()
+                raw_slugs = raw_slugs[config.NODE_INDEX::config.NODE_TOTAL]
+
             if pass_idx % 2 == 0:
                 raw_slugs.reverse()
             if raw_slugs:
