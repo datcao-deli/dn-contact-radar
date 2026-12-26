@@ -1,3 +1,4 @@
+import html as html_lib
 import json
 import os
 import random
@@ -42,8 +43,8 @@ except Exception:
     pass
 
 IS_RENDER = bool(os.getenv("RENDER"))
-WEB_SHARD_WORKERS = max(2, int(os.getenv("WEB_WORKERS", "4" if IS_RENDER else "10")))
-WEB_DETAIL_WORKERS = max(2, int(os.getenv("WEB_DETAIL_WORKERS", "3" if IS_RENDER else "4")))
+WEB_SHARD_WORKERS = max(2, int(os.getenv("WEB_WORKERS", "4" if IS_RENDER else "12")))
+WEB_DETAIL_WORKERS = max(2, int(os.getenv("WEB_DETAIL_WORKERS", "3" if IS_RENDER else "5")))
 MAX_PER_DOMAIN_WORKERS = max(1, int(os.getenv("WEB_PER_DOMAIN_WORKERS", "2" if IS_RENDER else "3")))
 BACKEND_API_URL = os.getenv(
     "BACKEND_API_URL",
@@ -52,6 +53,9 @@ BACKEND_API_URL = os.getenv(
 
 FALLBACK_OLD_TS = "2000-01-01 00:00:00"
 PT123_EXCLUDED_PHONES = {"0909316890"}
+MOGI_EXCLUDED_PHONES = {"02873001234", "0909316890"}
+IBDS_EXCLUDED_PHONES = {"0909090090", "0909911911"}
+MEEYLAND_EXCLUDED_PHONES = {"0869092929", "02499992999"}
 BDS123_EXCLUDED_PHONES = {"0839202123", "0903642123", "0909316890"}
 TROMOI_EXCLUDED_PHONES = {"0332661579", "0385286189"}
 THUEPHONGTRO_EXCLUDED_PHONES = {"0938346879", "0909316890"}
@@ -512,6 +516,7 @@ class WebAndOSMPhoneCrawler:
         self._seen_lock = threading.Lock()
         self._domain_sem_lock = threading.Lock()
         self._domain_sems: Dict[str, threading.Semaphore] = {}
+        self._root_yield: Dict[str, int] = {}
         self._root_page_cursor = self._load_cursors()
 
     @property
@@ -535,7 +540,8 @@ class WebAndOSMPhoneCrawler:
         with self._domain_sem_lock:
             sem = self._domain_sems.get(host)
             if sem is None:
-                sem = threading.Semaphore(MAX_PER_DOMAIN_WORKERS)
+                limit = 1 if "alonhadat.com.vn" in host else MAX_PER_DOMAIN_WORKERS
+                sem = threading.Semaphore(limit)
                 self._domain_sems[host] = sem
             return sem
 
@@ -867,6 +873,157 @@ class WebAndOSMPhoneCrawler:
         text_blob = f"Đà Nẵng\n{title}\n{desc}\nĐịa chỉ: {addr}\nLiên hệ {name}: " + " / ".join(raw_phones)
         return self._submit_web_contact(text_blob, addr, durl, name, FALLBACK_OLD_TS, "BĐS Đà Nẵng (Homedy)", label)
 
+    def _process_mogi_detail_url(self, durl: str, label: str = "") -> int:
+        if has_other_city_signal(durl):
+            return 0
+        resp = self.client.get(durl)
+        if resp.status_code != 200:
+            return 0
+        soup = BeautifulSoup(resp.text, "html.parser")
+        h1 = soup.select_one("h1.title, .title h1, h1")
+        h1_txt = clean_unicode_text(h1.get_text(" ", strip=True)) if h1 else ""
+        title_tag = soup.title.string.strip() if soup.title and soup.title.string else ""
+        title = h1_txt or title_tag
+        name_el = soup.select_one(".agent-name a, .agent-name, .agent-info .name")
+        name = clean_author_candidate(name_el.get_text(" ", strip=True)) if name_el else ""
+        addr_el = soup.select_one(".address, .property-address, .breadcrumb")
+        page_addr = clean_unicode_text(addr_el.get_text(" ", strip=True)[:250]) if addr_el else ""
+        desc_el = soup.select_one(".info-content-body, .property-info, .info-content")
+        desc = clean_unicode_text(desc_el.get_text("\n", strip=True)[:800]) if desc_el else clean_unicode_text(title)
+        if not self._is_verified_danang_listing(durl, f"{title} {title_tag}", desc, name, page_addr):
+            return 0
+        published_at = ""
+        for attr_box in soup.select(".info-attr"):
+            txt_a = attr_box.get_text(" ", strip=True)
+            if "ngày đăng" in txt_a.lower():
+                published_at = parse_phongtro123_datetime(txt_a)
+                if published_at:
+                    break
+        raw_sources = re.findall(r"PhoneFormat\(\s*['\"](\d{9,11})['\"]\s*\)", resp.text)
+        for a in soup.select('.agent-contact a[href^="tel:"], .agent-info a[href^="tel:"], .agent-widget a[href^="tel:"]'):
+            raw_sources.append(a.get("href", ""))
+        raw_sources.extend(PHONE_RE.findall(desc))
+        if not raw_sources:
+            raw_sources.extend(re.findall(r'href=["\']tel:(\+?\d[\d\s.\-]{8,14})["\']', resp.text))
+        seen = set()
+        raw_phones = []
+        for chunk in raw_sources:
+            for m in PHONE_RE.findall(chunk) or [chunk]:
+                d = re.sub(r"\D+", "", m)
+                if d.startswith("84") and len(d) == 11:
+                    d = "0" + d[2:]
+                if d and len(d) == 10 and d.startswith("0") and d not in MOGI_EXCLUDED_PHONES and d not in seen:
+                    seen.add(d)
+                    raw_phones.append(d)
+        if not raw_phones:
+            return 0
+        dist = detect_district(f"{durl.replace('-', ' ')}\n{title}\n{page_addr}\n{desc}")
+        addr = f"Quận {dist}, Đà Nẵng" if dist != "Đà Nẵng (Chung)" else "Đà Nẵng"
+        text_blob = f"Đà Nẵng\n{title}\n{desc}\nĐịa chỉ: {addr}\nLiên hệ {name}: " + " / ".join(raw_phones)
+        return self._submit_web_contact(text_blob, addr, durl, name, published_at or FALLBACK_OLD_TS, "BĐS Đà Nẵng (Mogi)", label)
+
+    def _process_ibds_detail_url(self, durl: str, label: str = "") -> int:
+        if has_other_city_signal(durl):
+            return 0
+        resp = self.client.get(durl)
+        if resp.status_code != 200:
+            return 0
+        soup = BeautifulSoup(resp.text, "html.parser")
+        h1 = soup.select_one("h1")
+        h1_txt = clean_unicode_text(h1.get_text(" ", strip=True)) if h1 else ""
+        title_tag = soup.title.string.strip() if soup.title and soup.title.string else ""
+        title = h1_txt or title_tag
+        name_el = soup.select_one(".contact-info .name, .contact .name, .author-name")
+        name = clean_author_candidate(name_el.get_text(" ", strip=True)) if name_el else ""
+        addr_el = soup.select_one(".address, .detail-info, .breadcrumb")
+        page_addr = clean_unicode_text(addr_el.get_text(" ", strip=True)[:250]) if addr_el else ""
+        desc_el = soup.select_one(".detail.text-content, .text-content, .detail-content, .content")
+        desc = clean_unicode_text(desc_el.get_text("\n", strip=True)[:800]) if desc_el else clean_unicode_text(title)
+        if not self._is_verified_danang_listing(durl, f"{title} {title_tag}", desc, name, page_addr):
+            return 0
+        published_at = ""
+        date_el = soup.select_one(".date, .time, .detail-info")
+        if date_el:
+            published_at = parse_phongtro123_datetime(date_el.get_text(" ", strip=True))
+        raw_sources: List[str] = []
+        for a in soup.select('.contact-info a[href^="tel:"]'):
+            raw_sources.append(a.get("href", "") + " " + a.get_text(" ", strip=True))
+        contact_box = soup.select_one(".contact-info")
+        if contact_box:
+            raw_sources.extend(PHONE_RE.findall(contact_box.get_text(" ", strip=True)))
+        raw_sources.extend(PHONE_RE.findall(desc))
+        seen = set()
+        raw_phones = []
+        for chunk in raw_sources:
+            for m in PHONE_RE.findall(chunk) or [chunk]:
+                d = re.sub(r"\D+", "", m)
+                if d.startswith("84") and len(d) == 11:
+                    d = "0" + d[2:]
+                if d and len(d) == 10 and d.startswith("0") and d not in IBDS_EXCLUDED_PHONES and d not in seen:
+                    seen.add(d)
+                    raw_phones.append(d)
+        if not raw_phones:
+            return 0
+        dist = detect_district(f"{durl.replace('-', ' ')}\n{title}\n{page_addr}\n{desc}")
+        addr = f"Quận {dist}, Đà Nẵng" if dist != "Đà Nẵng (Chung)" else "Đà Nẵng"
+        text_blob = f"Đà Nẵng\n{title}\n{desc}\nĐịa chỉ: {addr}\nLiên hệ {name}: " + " / ".join(raw_phones)
+        return self._submit_web_contact(text_blob, addr, durl, name, published_at or FALLBACK_OLD_TS, "BĐS Đà Nẵng (i-Batdongsan)", label)
+
+    def _process_meeyland_detail_url(self, durl: str, label: str = "") -> int:
+        if has_other_city_signal(durl):
+            return 0
+        resp = self.client.get(durl)
+        if resp.status_code != 200:
+            return 0
+        unesc = html_lib.unescape(resp.text)
+        name = ""
+        raw_sources: List[str] = []
+        m_pair = re.search(
+            r'"fullName"\s*:\s*\[0,"([^"]+)"\]\s*,\s*"phones"\s*:\s*\[1,\[\[0,"([^"]+)"\]',
+            unesc,
+        )
+        if m_pair:
+            name = clean_author_candidate(m_pair.group(1))
+            raw_sources.append(m_pair.group(2))
+        else:
+            m_name = re.search(r'"(?:fullName|contactName)"\s*:\s*\[0,"([^"]+)"\]', unesc)
+            if m_name:
+                name = clean_author_candidate(m_name.group(1))
+            m_ph = re.search(r'"phones"\s*:\s*\[1,\[\[0,"([^"]+)"\]', unesc) or re.search(
+                r'"phoneNumber"\s*:\s*\[0,"([^"]+)"\]', unesc
+            )
+            if m_ph:
+                raw_sources.append(m_ph.group(1))
+
+        soup = BeautifulSoup(resp.text, "html.parser")
+        h1 = soup.select_one("h1")
+        h1_txt = clean_unicode_text(h1.get_text(" ", strip=True)) if h1 else ""
+        title_tag = soup.title.string.strip() if soup.title and soup.title.string else ""
+        title = h1_txt or title_tag
+        addr_el = soup.select_one('[class*="address"], .breadcrumb, nav[aria-label*="breadcrumb"]')
+        page_addr = clean_unicode_text(addr_el.get_text(" ", strip=True)[:250]) if addr_el else ""
+        desc_el = soup.select_one('[class*="description"], article')
+        desc = clean_unicode_text(desc_el.get_text("\n", strip=True)[:800]) if desc_el else clean_unicode_text(title)
+        if not self._is_verified_danang_listing(durl, f"{title} {title_tag}", desc, name, page_addr):
+            return 0
+        raw_sources.extend(PHONE_RE.findall(desc))
+        seen = set()
+        raw_phones = []
+        for chunk in raw_sources:
+            for m in PHONE_RE.findall(chunk) or [chunk]:
+                d = re.sub(r"\D+", "", m)
+                if d.startswith("84") and len(d) == 11:
+                    d = "0" + d[2:]
+                if d and len(d) == 10 and d.startswith("0") and d not in MEEYLAND_EXCLUDED_PHONES and d not in seen:
+                    seen.add(d)
+                    raw_phones.append(d)
+        if not raw_phones:
+            return 0
+        dist = detect_district(f"{durl.replace('-', ' ')}\n{title}\n{page_addr}\n{desc}")
+        addr = f"Quận {dist}, Đà Nẵng" if dist != "Đà Nẵng (Chung)" else "Đà Nẵng"
+        text_blob = f"Đà Nẵng\n{title}\n{desc}\nĐịa chỉ: {addr}\nLiên hệ {name}: " + " / ".join(raw_phones)
+        return self._submit_web_contact(text_blob, addr, durl, name, FALLBACK_OLD_TS, "BĐS Đà Nẵng (Meeyland)", label)
+
     def _process_nhadat247_detail_url(self, durl: str, label: str = "") -> int:
         if has_other_city_signal(durl):
             return 0
@@ -986,6 +1143,9 @@ class WebAndOSMPhoneCrawler:
     def _page_url(self, root_url: str, page: int, page_mode: str = "query") -> str:
         if page <= 1:
             return root_url
+        if page_mode == "cp":
+            sep = "&" if "?" in root_url else "?"
+            return f"{root_url}{sep}cp={page}"
         if page_mode == "trang_path":
             return f"{root_url.rstrip('/')}/trang-{page}"
         if page_mode == "p_path":
@@ -1045,8 +1205,9 @@ class WebAndOSMPhoneCrawler:
             with sem:
                 if is_scan_budget_exhausted(session_start):
                     break
+                is_single_page = (max_pages_per_root <= 1)
                 is_newest_root = ("moi-nhat" in root or "newest" in root)
-                cursor_page = self._get_cursor(root)
+                cursor_page = 1 if is_single_page else self._get_cursor(root)
                 pages_to_visit: List[int] = []
                 if is_newest_root and cursor_page > 1:
                     pages_to_visit.append(1)
@@ -1068,7 +1229,7 @@ class WebAndOSMPhoneCrawler:
                             or active_pages_scanned >= max_pages_per_root
                             or skipped_pages >= max_skip_pages
                         ):
-                            self._set_cursor(root, next_page)
+                            self._set_cursor(root, 1 if is_single_page else next_page)
                             break
                         page = next_page
                         next_page += 1
@@ -1078,16 +1239,16 @@ class WebAndOSMPhoneCrawler:
                     print(f"\n🌐 [{tag_prefix}] Trang {page}: {page_url}")
                     try:
                         resp = self.client.get(page_url)
-                        if resp.status_code in (404, 410):
+                        if resp.status_code in (404, 410) or (resp.status_code == 403 and page >= 25):
                             if not is_recheck_p1:
-                                print(f"  🔁 [{tag_prefix}] Hết trang (HTTP {resp.status_code}) — quay lại trang 1 ở vòng sau.")
+                                print(f"  🔁 [{tag_prefix}] Hết trang/giới hạn (HTTP {resp.status_code} tại p{page}) — quay lại trang 1 ở vòng sau.")
                                 self._set_cursor(root, 1)
                                 break
                             continue
                         if resp.status_code != 200 or not resp.text:
                             print(f"  ⚠️ [{tag_prefix}] HTTP {resp.status_code} tại trang {page} — giữ nguyên vị trí trang, chuyển nguồn khác.")
                             if not is_recheck_p1:
-                                self._set_cursor(root, page)
+                                self._set_cursor(root, 1 if is_single_page else page)
                                 break
                             continue
 
@@ -1125,6 +1286,8 @@ class WebAndOSMPhoneCrawler:
                                     new_on_page.append(full)
 
                         if not new_on_page:
+                            if is_single_page:
+                                break
                             if not is_recheck_p1:
                                 skipped_pages += 1
                                 self._set_cursor(root, next_page)
@@ -1142,6 +1305,8 @@ class WebAndOSMPhoneCrawler:
                             fresh_links = [d for d in new_on_page if d[:512] not in known_urls]
 
                         if not fresh_links:
+                            if is_single_page:
+                                break
                             if not is_recheck_p1:
                                 skipped_pages += 1
                                 self._set_cursor(root, next_page)
@@ -1168,11 +1333,13 @@ class WebAndOSMPhoneCrawler:
 
                         print(f"  [{tag_prefix}] Trang {page} đã lưu thêm {added_total - added_before_page} SĐT.")
                         if not is_recheck_p1:
-                            self._set_cursor(root, next_page)
+                            self._set_cursor(root, 1 if is_single_page else next_page)
+                        if is_single_page:
+                            break
                     except Exception as e:
                         print(f"  ⚠️ [{tag_prefix}] Lỗi tải {page_url}: {e}")
                         if not is_recheck_p1:
-                            self._set_cursor(root, page)
+                            self._set_cursor(root, 1 if is_single_page else page)
                             break
 
         return added_total
@@ -1184,11 +1351,8 @@ class WebAndOSMPhoneCrawler:
             [
                 "https://rongbay.com/Da-Nang/Mua-ban-nha-dat-c15.html",
                 "https://rongbay.com/Da-Nang/Thue-va-cho-thue-nha-c272.html",
-                "https://rongbay.com/Da-Nang/Noi-that-Ngoai-that-c291.html",
                 "https://rongbay.com/Da-Nang/O-to-c19.html",
                 "https://rongbay.com/Da-Nang/Xe-may-Xe-dap-c20.html",
-                "https://rongbay.com/Da-Nang/Dien-tu-Ky-thuat-so-c279.html",
-                "https://rongbay.com/Da-Nang/May-tinh-Laptop-c1.html",
             ],
         )
         return self._scan_portal_unlimited(
@@ -1197,7 +1361,7 @@ class WebAndOSMPhoneCrawler:
             link_regex=r"https://rongbay\.com/Da-Nang/[^\"'<> ]+-raovat-\d+\.html",
             process_fn=self._process_rongbay_detail_url,
             session_start=session_start,
-            max_fresh_per_root=20,
+            max_fresh_per_root=25,
             max_pages_per_root=5,
             max_skip_pages=30,
             page_mode="rongbay_trang",
@@ -1258,12 +1422,13 @@ class WebAndOSMPhoneCrawler:
             active_pages = 0
             skipped_pages = 0
             empty_streak = 0
-            while not is_scan_budget_exhausted(session_start) and active_pages < 5 and skipped_pages < 25:
+            while not is_scan_budget_exhausted(session_start) and active_pages < 8 and skipped_pages < 30:
                 page_url = self._page_url(root, page)
                 print(f"\n🌐 [{tag_prefix}] Trang {page}: {page_url}")
                 try:
                     resp = self.client.get(page_url)
-                    if resp.status_code in (404, 410):
+                    if resp.status_code in (404, 410) or (resp.status_code == 403 and page >= 25):
+                        print(f"  🔁 [{tag_prefix}] Đụng giới hạn trang (HTTP {resp.status_code} tại p{page}) — quay lại trang 1.")
                         self._set_cursor(root, 1)
                         break
                     if resp.status_code != 200 or not resp.text:
@@ -1658,6 +1823,24 @@ class WebAndOSMPhoneCrawler:
                             if not href or href in seen_urls or is_company_contact(r.get("title", ""), r.get("body", ""), "", href):
                                 continue
                             seen_urls.add(href)
+                            if re.search(r"mogi\.vn/.*-id\d+", href):
+                                try:
+                                    added_total += self._process_mogi_detail_url(href, "[DDGS]")
+                                except Exception:
+                                    pass
+                                continue
+                            if re.search(r"i-batdongsan\.com/.*-\d+\.html", href):
+                                try:
+                                    added_total += self._process_ibds_detail_url(href, "[DDGS]")
+                                except Exception:
+                                    pass
+                                continue
+                            if re.search(r"meeyland\.com/.*da-nang.*/\d{6,}", href):
+                                try:
+                                    added_total += self._process_meeyland_detail_url(href, "[DDGS]")
+                                except Exception:
+                                    pass
+                                continue
                             if re.search(r"rongbay\.com/Da-Nang/.*-raovat-\d+\.html", href):
                                 try:
                                     added_total += self._process_rongbay_detail_url(href, "[DDGS]")
@@ -1731,10 +1914,83 @@ class WebAndOSMPhoneCrawler:
         return added_total
 
     def _build_root_jobs(self, web_urls: List[str]) -> List[dict]:
-        """Gom toàn bộ các chuyên mục/quận Đà Nẵng của 11 sàn thành từng job độc lập để chia đều cho các worker chạy song song."""
+        """Gom toàn bộ các chuyên mục/quận Đà Nẵng của các sàn sạch thành từng job độc lập và ưu tiên các nguồn sinh số tốt."""
         jobs: List[dict] = []
 
         portal_specs = [
+            (
+                "mogi.vn",
+                [
+                    "https://mogi.vn/da-nang/mua-nha-dat",
+                    "https://mogi.vn/da-nang/thue-nha-dat",
+                    "https://mogi.vn/da-nang/thue-phong-tro-nha-tro",
+                    "https://mogi.vn/da-nang/quan-hai-chau/mua-nha-dat",
+                    "https://mogi.vn/da-nang/quan-son-tra/mua-nha-dat",
+                    "https://mogi.vn/da-nang/quan-ngu-hanh-son/mua-nha-dat",
+                    "https://mogi.vn/da-nang/quan-thanh-khe/mua-nha-dat",
+                    "https://mogi.vn/da-nang/quan-lien-chieu/mua-nha-dat",
+                    "https://mogi.vn/da-nang/quan-cam-le/mua-nha-dat",
+                    "https://mogi.vn/da-nang/huyen-hoa-vang/mua-nha-dat",
+                    "https://mogi.vn/da-nang/quan-hai-chau/thue-nha-dat",
+                    "https://mogi.vn/da-nang/quan-son-tra/thue-nha-dat",
+                    "https://mogi.vn/da-nang/quan-ngu-hanh-son/thue-nha-dat",
+                    "https://mogi.vn/da-nang/quan-thanh-khe/thue-nha-dat",
+                    "https://mogi.vn/da-nang/quan-lien-chieu/thue-nha-dat",
+                    "https://mogi.vn/da-nang/quan-cam-le/thue-nha-dat",
+                ],
+                dict(
+                    portal_tag="MOGI",
+                    link_regex=r'href=["\'](https://mogi\.vn/[^"\']+-id\d+)["\']',
+                    process_fn=self._process_mogi_detail_url,
+                    max_fresh_per_root=45,
+                    max_pages_per_root=10,
+                    max_skip_pages=30,
+                    page_mode="cp",
+                ),
+            ),
+            (
+                "i-batdongsan.com",
+                [
+                    "https://i-batdongsan.com/can-ban-nha-dat/da-nang-t3.htm",
+                    "https://i-batdongsan.com/can-ban-nha-ngo-hem/da-nang-t3.htm",
+                    "https://i-batdongsan.com/can-ban-dat/da-nang-t3.htm",
+                    "https://i-batdongsan.com/cho-thue-nha-ngo-hem/da-nang-t3.htm",
+                    "https://i-batdongsan.com/cho-thue-can-ho-chung-cu/da-nang-t3.htm",
+                    "https://i-batdongsan.com/cho-thue-phong-tro-nha-tro/da-nang-t3.htm",
+                ],
+                dict(
+                    portal_tag="I-BDS",
+                    link_regex=r'href=["\'](/[^"\']+-\d+\.html)["\']',
+                    process_fn=self._process_ibds_detail_url,
+                    rel_prefix="https://i-batdongsan.com",
+                    max_fresh_per_root=45,
+                    max_pages_per_root=10,
+                    max_skip_pages=30,
+                    page_mode="htm_p",
+                ),
+            ),
+            (
+                "meeyland.com",
+                [
+                    "https://meeyland.com/mua-ban-nha-dat-da-nang",
+                    "https://meeyland.com/cho-thue-nha-dat-da-nang",
+                    "https://meeyland.com/ban-nha-rieng-da-nang",
+                    "https://meeyland.com/ban-dat-da-nang",
+                    "https://meeyland.com/ban-can-ho-chung-cu-da-nang",
+                    "https://meeyland.com/cho-thue-nha-rieng-da-nang",
+                    "https://meeyland.com/cho-thue-can-ho-chung-cu-da-nang",
+                    "https://meeyland.com/cho-thue-phong-tro-nha-tro-da-nang",
+                ],
+                dict(
+                    portal_tag="MEEYLAND",
+                    link_regex=r'href=["\'](/[^"\']*da-nang[^"\']*/\d{6,})["\']',
+                    process_fn=self._process_meeyland_detail_url,
+                    rel_prefix="https://meeyland.com",
+                    max_fresh_per_root=45,
+                    max_pages_per_root=1,
+                    max_skip_pages=2,
+                ),
+            ),
             (
                 "homedy.com",
                 [
@@ -1752,9 +2008,9 @@ class WebAndOSMPhoneCrawler:
                     link_regex=r'href=["\'](/[^"\']+-es\d+)["\']',
                     process_fn=self._process_homedy_detail_url,
                     rel_prefix="https://homedy.com",
-                    max_fresh_per_root=25,
-                    max_pages_per_root=5,
-                    max_skip_pages=15,
+                    max_fresh_per_root=45,
+                    max_pages_per_root=10,
+                    max_skip_pages=35,
                     page_mode="p_path",
                 ),
             ),
@@ -1763,14 +2019,26 @@ class WebAndOSMPhoneCrawler:
                 [
                     "https://nhadat.cafeland.vn/nha-dat-ban-tai-da-nang/",
                     "https://nhadat.cafeland.vn/cho-thue-tai-da-nang/",
+                    "https://nhadat.cafeland.vn/nha-dat-ban-tai-quan-hai-chau-da-nang/",
+                    "https://nhadat.cafeland.vn/nha-dat-ban-tai-quan-son-tra-da-nang/",
+                    "https://nhadat.cafeland.vn/nha-dat-ban-tai-quan-ngu-hanh-son-da-nang/",
+                    "https://nhadat.cafeland.vn/nha-dat-ban-tai-quan-lien-chieu-da-nang/",
+                    "https://nhadat.cafeland.vn/nha-dat-ban-tai-quan-thanh-khe-da-nang/",
+                    "https://nhadat.cafeland.vn/nha-dat-ban-tai-quan-cam-le-da-nang/",
+                    "https://nhadat.cafeland.vn/cho-thue-tai-quan-hai-chau-da-nang/",
+                    "https://nhadat.cafeland.vn/cho-thue-tai-quan-son-tra-da-nang/",
+                    "https://nhadat.cafeland.vn/cho-thue-tai-quan-ngu-hanh-son-da-nang/",
+                    "https://nhadat.cafeland.vn/cho-thue-tai-quan-lien-chieu-da-nang/",
+                    "https://nhadat.cafeland.vn/cho-thue-tai-quan-thanh-khe-da-nang/",
+                    "https://nhadat.cafeland.vn/cho-thue-tai-quan-cam-le-da-nang/",
                 ],
                 dict(
                     portal_tag="CAFELAND",
                     link_regex=r"https://nhadat\.cafeland\.vn/[^\"'<> ]+-\d{5,}\.html",
                     process_fn=self._process_cafeland_detail_url,
-                    max_fresh_per_root=25,
-                    max_pages_per_root=5,
-                    max_skip_pages=15,
+                    max_fresh_per_root=45,
+                    max_pages_per_root=10,
+                    max_skip_pages=35,
                 ),
             ),
             (
@@ -1787,26 +2055,9 @@ class WebAndOSMPhoneCrawler:
                     portal_tag="BATDONGSAN.VN",
                     link_regex=r"https://batdongsan\.vn/[^\"'<> ]+-r\d+",
                     process_fn=self._process_batdongsanvn_detail_url,
-                    max_fresh_per_root=25,
-                    max_pages_per_root=5,
-                    max_skip_pages=15,
-                ),
-            ),
-            (
-                "nhadat247.com.vn",
-                [
-                    "https://nhadat247.com.vn/ban-nha-dat-da-nang.htm",
-                    "https://nhadat247.com.vn/cho-thue-nha-dat-da-nang.htm",
-                ],
-                dict(
-                    portal_tag="NHADAT247",
-                    link_regex=r'href=["\'](/[^"\']+-pid\d+\.html)["\']',
-                    process_fn=self._process_nhadat247_detail_url,
-                    rel_prefix="https://nhadat247.com.vn",
-                    max_fresh_per_root=25,
-                    max_pages_per_root=5,
-                    max_skip_pages=15,
-                    page_mode="htm_p",
+                    max_fresh_per_root=45,
+                    max_pages_per_root=10,
+                    max_skip_pages=35,
                 ),
             ),
             (
@@ -1824,9 +2075,9 @@ class WebAndOSMPhoneCrawler:
                     link_regex=r"""(?:(?:https://phongtro123\.com)|(?<=["']))(/(?!/)[^"'<>\s]+-pr\d+\.html)(?=["'?#\s<]|$)""",
                     rel_prefix="https://phongtro123.com",
                     process_fn=self._process_phongtro123_detail_url,
-                    max_fresh_per_root=20,
-                    max_pages_per_root=6,
-                    max_skip_pages=30,
+                    max_fresh_per_root=45,
+                    max_pages_per_root=10,
+                    max_skip_pages=35,
                 ),
             ),
             (
@@ -1842,9 +2093,9 @@ class WebAndOSMPhoneCrawler:
                     portal_tag="TROMOI",
                     link_regex=r"https://tromoi\.com/(?:phong-tro|nha-nguyen-can|can-ho|o-ghep)/[^\"'<> ]+-\d+",
                     process_fn=self._process_tromoi_detail_url,
-                    max_fresh_per_root=20,
-                    max_pages_per_root=6,
-                    max_skip_pages=30,
+                    max_fresh_per_root=45,
+                    max_pages_per_root=10,
+                    max_skip_pages=35,
                 ),
             ),
             (
@@ -1859,8 +2110,8 @@ class WebAndOSMPhoneCrawler:
                     link_regex=r'href=["\'](/[^"\']+-\d+\.html)["\']',
                     process_fn=self._process_thuephongtro_detail_url,
                     rel_prefix="https://thuephongtro.com",
-                    max_fresh_per_root=20,
-                    max_pages_per_root=6,
+                    max_fresh_per_root=30,
+                    max_pages_per_root=8,
                     max_skip_pages=30,
                 ),
             ),
@@ -1878,9 +2129,9 @@ class WebAndOSMPhoneCrawler:
                     link_regex=r'href=["\'](/[^"\']+-pr\d+\.html)["\']',
                     process_fn=self._process_bds123_detail_url,
                     rel_prefix="https://bds123.vn",
-                    max_fresh_per_root=20,
-                    max_pages_per_root=6,
-                    max_skip_pages=30,
+                    max_fresh_per_root=45,
+                    max_pages_per_root=10,
+                    max_skip_pages=35,
                 ),
             ),
             (
@@ -1894,8 +2145,8 @@ class WebAndOSMPhoneCrawler:
                     link_regex=r'href=["\'](/[^"\']+-\d+\.html)["\']',
                     process_fn=self._process_alonhadat_detail_url,
                     rel_prefix="https://alonhadat.com.vn",
-                    max_fresh_per_root=25,
-                    max_pages_per_root=6,
+                    max_fresh_per_root=30,
+                    max_pages_per_root=8,
                     max_skip_pages=30,
                     page_mode="trang_path",
                 ),
@@ -1905,17 +2156,14 @@ class WebAndOSMPhoneCrawler:
                 [
                     "https://rongbay.com/Da-Nang/Mua-ban-nha-dat-c15.html",
                     "https://rongbay.com/Da-Nang/Thue-va-cho-thue-nha-c272.html",
-                    "https://rongbay.com/Da-Nang/Noi-that-Ngoai-that-c291.html",
                     "https://rongbay.com/Da-Nang/O-to-c19.html",
                     "https://rongbay.com/Da-Nang/Xe-may-Xe-dap-c20.html",
-                    "https://rongbay.com/Da-Nang/Dien-tu-Ky-thuat-so-c279.html",
-                    "https://rongbay.com/Da-Nang/May-tinh-Laptop-c1.html",
                 ],
                 dict(
                     portal_tag="RONGBAY",
                     link_regex=r"https://rongbay\.com/Da-Nang/[^\"'<> ]+-raovat-\d+\.html",
                     process_fn=self._process_rongbay_detail_url,
-                    max_fresh_per_root=20,
+                    max_fresh_per_root=25,
                     max_pages_per_root=5,
                     max_skip_pages=30,
                     page_mode="rongbay_trang",
@@ -1955,8 +2203,28 @@ class WebAndOSMPhoneCrawler:
             jobs.sort(key=lambda j: j["root"])
             jobs = jobs[config.NODE_INDEX::config.NODE_TOTAL]
 
-        random.shuffle(jobs)
-        return jobs
+        # Ưu tiên chuyên mục sinh số tốt ở vòng trước + các nguồn mới hiệu suất cao lên đầu
+        hot_domains = ("mogi.vn", "i-batdongsan.com", "meeyland.com", "nhadat.cafeland.vn", "homedy.com")
+        priority_jobs: List[dict] = []
+        normal_jobs: List[dict] = []
+        cold_jobs: List[dict] = []
+        with self._seen_lock:
+            yield_snap = dict(self._root_yield)
+        for j in jobs:
+            root = j["root"]
+            prev_yield = yield_snap.get(root)
+            if prev_yield is not None and prev_yield > 0:
+                priority_jobs.append(j)
+            elif prev_yield is None and any(hd in root for hd in hot_domains):
+                priority_jobs.append(j)
+            elif prev_yield == 0:
+                cold_jobs.append(j)
+            else:
+                normal_jobs.append(j)
+        random.shuffle(priority_jobs)
+        random.shuffle(normal_jobs)
+        random.shuffle(cold_jobs)
+        return priority_jobs + normal_jobs + cold_jobs
 
     def _run_root_shard(
         self,
@@ -1971,14 +2239,15 @@ class WebAndOSMPhoneCrawler:
             for job in shard_jobs:
                 if is_scan_budget_exhausted(session_start):
                     break
+                got = 0
                 try:
                     if job["kind"] == "guland":
-                        added_total += self._scan_guland_root(
+                        got = self._scan_guland_root(
                             job["root"], session_start=session_start, worker_tag=worker_tag
                         )
                     else:
                         kw = job["kwargs"]
-                        added_total += self._scan_portal_pages(
+                        got = self._scan_portal_pages(
                             roots=[job["root"]],
                             portal_tag=kw["portal_tag"],
                             link_regex=kw["link_regex"],
@@ -1993,6 +2262,9 @@ class WebAndOSMPhoneCrawler:
                             seen_links=seen_links,
                             worker_tag=worker_tag,
                         )
+                    added_total += got
+                    with self._seen_lock:
+                        self._root_yield[job["root"]] = got
                 except Exception as e:
                     print(f"  ⚠️ [{worker_tag}] Lỗi chuyên mục {job['root']}: {e}")
         return added_total

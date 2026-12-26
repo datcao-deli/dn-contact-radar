@@ -354,6 +354,33 @@ class FacebookPublicPhoneCrawler:
         self._tls = threading.local()
         self._state_lock = threading.Lock()
         self._scanned_comment_urls: set = set()
+        self._checkpoint_cookies: Dict[str, float] = {}
+        self._mbasic_broken: bool = False
+
+    def _cookie_uid(self, fb_cookie: str) -> str:
+        m = re.search(r"c_user=(\d+)", fb_cookie or "")
+        return m.group(1) if m else "cookie"
+
+    def _is_cookie_on_cooldown(self, fb_cookie: str) -> bool:
+        if not fb_cookie:
+            return False
+        with self._state_lock:
+            return time.time() < self._checkpoint_cookies.get(fb_cookie, 0.0)
+
+    def _mark_cookie_checkpoint(self, fb_cookie: str, worker_tag: str) -> None:
+        if not fb_cookie:
+            return
+        now = time.time()
+        with self._state_lock:
+            already = now < self._checkpoint_cookies.get(fb_cookie, 0.0)
+            self._checkpoint_cookies[fb_cookie] = now + 1800.0
+        if not already:
+            uid = self._cookie_uid(fb_cookie)
+            print(
+                f"  🚨 [{worker_tag}] Cookie acc phụ (c_user={uid}) đang bị Facebook CHECKPOINT — "
+                f"tạm nghỉ cookie này 30 phút (vào trình duyệt mở khóa hoặc dán cookie acc phụ khác trong Nguồn & Nhật ký)!",
+                flush=True,
+            )
 
     @property
     def client(self):
@@ -410,7 +437,6 @@ class FacebookPublicPhoneCrawler:
         parent_text = item.get("parent_text") or ""
         gtitle = item.get("group_title") or slug
         parent_ctx = f"{gtitle} {slug} {parent_text}"
-        # Nếu bài gốc/nhóm ở Đà Nẵng (không phải tỉnh khác), bình luận ngắn ("0905... ib") được kế thừa ngữ cảnh Đà Nẵng
         dn_prefix = "Đà Nẵng " if (has_danang_signal(parent_ctx) and not has_other_city_signal(parent_text)) else ""
         ctx_hint = f"{dn_prefix}{gtitle} {slug} {parent_text[:160]}".strip()
 
@@ -469,8 +495,8 @@ class FacebookPublicPhoneCrawler:
         parent_text = post.get("text") or ""
         found_any_comment = False
 
-        # 1. Nếu có cookie -> đọc đầy đủ các trang bình luận ngay trên mbasic.facebook.com
-        if fb_cookie:
+        # 1. Nếu có cookie và mbasic chưa bị FB tắt -> đọc các trang bình luận trên mbasic
+        if fb_cookie and not self._mbasic_broken:
             cur_url: Optional[str] = _to_mbasic_url(post_url)
             for _ in range(max_pages):
                 if not cur_url:
@@ -478,6 +504,9 @@ class FacebookPublicPhoneCrawler:
                 try:
                     resp = self.client.get(cur_url, headers=req_headers)
                     if resp.status_code != 200 or not resp.text:
+                        break
+                    if len(resp.text) < 12000 and ("<title>lỗi</title>" in resp.text.lower() or "<title>error</title>" in resp.text.lower()):
+                        self._mbasic_broken = True
                         break
                     comments, next_url = extract_mbasic_post_comments(resp.text, post_url, gtitle, parent_text)
                     if comments:
@@ -492,7 +521,7 @@ class FacebookPublicPhoneCrawler:
                 except Exception:
                     break
 
-        # 2. Nếu không có cookie (hoặc mbasic không trả bình luận) -> mở trang bài viết www.facebook.com đọc bình luận SSR nhúng
+        # 2. Mở trang bài viết www.facebook.com đọc bình luận SSR nhúng
         if not fb_cookie or not found_any_comment:
             try:
                 resp = self.client.get(post_url, headers=req_headers) if req_headers else self.client.get(post_url)
@@ -520,6 +549,8 @@ class FacebookPublicPhoneCrawler:
         slug = extract_group_slug(group_raw)
         if not slug:
             return 0, 0
+        if fb_cookie and self._is_cookie_on_cooldown(fb_cookie):
+            return 0, 0
 
         base_url = f"https://www.facebook.com/groups/{slug}/"
         mode_tag = f"{worker_tag}·COOKIE" if fb_cookie else f"{worker_tag}·CÔNG KHAI"
@@ -529,10 +560,10 @@ class FacebookPublicPhoneCrawler:
         matched_posts_total = 0
         req_headers = {"Cookie": fb_cookie} if fb_cookie else None
         urls_to_try = [f"{base_url}?sorting_setting=CHRONOLOGICAL"]
-        if fb_cookie:
+        if fb_cookie and not self._mbasic_broken:
             urls_to_try.append(f"https://mbasic.facebook.com/groups/{slug}")
 
-        mbasic_pages_left = 2 if fb_cookie else 0
+        mbasic_pages_left = 2 if (fb_cookie and not self._mbasic_broken) else 0
 
         while urls_to_try:
             if session_start and is_scan_budget_exhausted(session_start):
@@ -544,9 +575,11 @@ class FacebookPublicPhoneCrawler:
                     continue
 
                 if "mbasic.facebook.com" in view_url:
+                    if len(resp.text) < 12000 and ("<title>lỗi</title>" in resp.text.lower() or "<title>error</title>" in resp.text.lower()):
+                        self._mbasic_broken = True
+                        continue
                     posts = extract_mbasic_group_posts(resp.text, base_url)
                     is_gated = not posts and ("login" in resp.text[:4000].lower())
-                    # Theo phân trang "Xem thêm bài viết" trên mbasic khi có cookie
                     if posts and mbasic_pages_left > 1:
                         mbasic_pages_left -= 1
                         soup_pg = BeautifulSoup(resp.text, "html.parser")
@@ -559,6 +592,9 @@ class FacebookPublicPhoneCrawler:
                                 break
                 else:
                     posts, is_gated = extract_public_group_posts(resp.text, base_url)
+                    if fb_cookie and not posts and ("checkpoint" in resp.text.lower() or "/checkpoint/" in str(getattr(resp, "url", "")).lower()):
+                        self._mark_cookie_checkpoint(fb_cookie, worker_tag)
+                        return 0, 0
 
                 if is_gated and not posts:
                     if not fb_cookie:
@@ -568,7 +604,6 @@ class FacebookPublicPhoneCrawler:
 
                 posts.sort(key=lambda item: item.get("time") or "", reverse=True)
 
-                # Quét từng bài viết -> đọc bình luận của chính bài đó NGAY LẬP TỨC (không giới hạn số bài)
                 for p in posts:
                     if session_start and is_scan_budget_exhausted(session_start):
                         break
@@ -741,6 +776,8 @@ class FacebookPublicPhoneCrawler:
         for slug in shard_slugs:
             if is_scan_budget_exhausted(session_start):
                 break
+            if fb_cookie and self._is_cookie_on_cooldown(fb_cookie):
+                break
             with self._state_lock:
                 if slug in scanned_slugs:
                     continue
@@ -756,14 +793,14 @@ class FacebookPublicPhoneCrawler:
                         productive_slugs.append(slug)
                         if len(productive_slugs) > 30:
                             productive_slugs.pop(0)
-            time.sleep((0.9 + random.uniform(0.0, 0.5)) if fb_cookie else 0.4)
+            time.sleep((2.5 + random.uniform(0.0, 1.5)) if fb_cookie else 0.4)
         return added_total, matched_total
 
     def chay(self):
         print("=" * 65)
         print("🚀 KHỞI ĐỘNG BOT FACEBOOK ĐA LUỒNG (CHIA NHÓM + QUÉT BÌNH LUẬN NGAY TỪNG BÀI)")
         print(f"📡 Backend Endpoint: {BACKEND_API_URL}")
-        print("🔓 Chế độ: Tự động chia nhóm cho nhiều worker song song (hỗ trợ nhiều Cookie acc phụ mỗi dòng 1 cookie)")
+        print("🔓 Chế độ: Tự động chia nhóm cho nhiều worker song song (1 cookie chạy êm chống checkpoint; nhiều cookie chạy đa luồng)")
         print("=" * 65)
 
         session_start = time.time()
@@ -778,7 +815,6 @@ class FacebookPublicPhoneCrawler:
             dorks = sources.get("fb_dorks") or config.DEFAULT_FB_DORKS
             enable_ddgs = bool(sources.get("enable_ddgs_search", True))
 
-            # Xoay chiều (thuận/ngược xen kẽ + dịch điểm bắt đầu + xáo trộn ngẫu nhiên) để không cào lặp thứ tự cũ
             raw_slugs: List[str] = []
             seen_init = set()
             for grp in groups:
@@ -810,19 +846,32 @@ class FacebookPublicPhoneCrawler:
                 if s not in ordered_slugs:
                     ordered_slugs.append(s)
 
+            active_cookies = [c for c in cookies if not self._is_cookie_on_cooldown(c)]
+            if cookies and not active_cookies:
+                print(
+                    f"\n⏸️ [FB] Tất cả {len(cookies)} cookie đang nghỉ do CHECKPOINT — "
+                    f"thử lại sau hoặc dán cookie acc phụ mới trong Nguồn & Nhật ký.",
+                    flush=True,
+                )
+                if enable_ddgs and not is_scan_budget_exhausted(session_start):
+                    self.quet_search_cong_khai(dorks, set(), limit_per_dork=25, session_start=session_start)
+                time.sleep(120)
+                continue
+
             env_workers = int(os.getenv("FB_WORKERS", "0") or 0)
             if env_workers > 0:
                 num_workers = env_workers
-            elif len(cookies) >= 2:
-                num_workers = min(len(cookies), 3 if IS_RENDER else 6)
-            elif len(cookies) == 1:
-                num_workers = 2 if IS_RENDER else 3
+            elif len(active_cookies) >= 2:
+                num_workers = min(len(active_cookies), 3 if IS_RENDER else 6)
+            elif len(active_cookies) == 1:
+                # 1 cookie chỉ chạy 1 luồng kèm delay 2.5-4s để tránh Facebook khóa checkpoint
+                num_workers = 1
             else:
                 num_workers = 2 if IS_RENDER else 5
             num_workers = min(max(1, num_workers), max(1, len(ordered_slugs)))
 
             shards = [ordered_slugs[i::num_workers] for i in range(num_workers)]
-            cookie_info = f"{len(cookies)} cookie" if cookies else "chế độ công khai"
+            cookie_info = f"{len(active_cookies)}/{len(cookies)} cookie" if cookies else "chế độ công khai"
             print(
                 f"\n⚡ [FB ĐA LUỒNG] Vòng #{pass_idx}: chia {len(ordered_slugs)} nhóm cho {num_workers} worker "
                 f"({cookie_info}, quét bình luận ngay từng bài)..."
@@ -838,7 +887,7 @@ class FacebookPublicPhoneCrawler:
                         self._run_group_shard,
                         idx + 1,
                         shard,
-                        cookies[idx % len(cookies)] if cookies else "",
+                        active_cookies[idx % len(active_cookies)] if active_cookies else "",
                         session_start,
                         scanned_slugs,
                         productive_slugs,

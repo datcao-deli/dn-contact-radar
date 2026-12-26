@@ -216,8 +216,8 @@ HARD_CORP_RE = re.compile(
 )
 
 VENUE_ENTITY_RE = re.compile(
-    r"(?:\bshowroom\b|\bđại\s*lý\b|\bsiêu\s*thị\b|\btrung\s*tâm\b|\bphòng\s*khám\b|\bbệnh\s*viện\b|"
-    r"\bkhách\s*sạn\b|\bhotel\b|\bresort\b|\bnhà\s*hàng\b|\bcửa\s*hàng\b|\bshop\b|\bstore\b|\bmart\b)",
+    r"(?:\bshowroom\b|\bđại\s*lý\b|\btrung\s*tâm\s*(?:anh\s*ngữ|ngoại\s*ngữ|đào\s*tạo|dịch\s*vụ|bảo\s*hành|chăm\s*sóc|y\s*tế|thẩm\s*mỹ|nha\s*khoa)\b|"
+    r"\bphòng\s*khám\b|\bbệnh\s*viện\b|\bhotel\b|\bresort\b|\bstore\b|\bmart\b)",
     flags=re.IGNORECASE,
 )
 
@@ -423,6 +423,7 @@ def clean_author_candidate(raw: str) -> str:
     auth = PHONE_RE.sub(" ", auth)
     auth = MASKED_PHONE_RE.sub(" ", auth)
     auth = re.sub(r"\b(?:sdt|sđt|lh|liên hệ|zalo|zl|call|tel)\b[:.\-\s]*$", "", auth, flags=re.IGNORECASE)
+    auth = re.sub(r"\b\d+\s*(?:giây|phút|giờ|ngày|tuần|tháng|năm)\s*trước\b", " ", auth, flags=re.IGNORECASE)
     auth = re.sub(r"\s+", " ", auth).strip(" .:-–|/()[]")
     if not auth:
         return ""
@@ -443,6 +444,8 @@ def is_invalid_author_name(raw: str) -> bool:
     if not s or s.lower() in GENERIC_AUTHORS:
         return True
     if EMAIL_AUTHOR_RE.search(s) or PHONE_RE.search(s) or MASKED_PHONE_RE.search(s):
+        return True
+    if re.search(r"\b\d+\s*(?:giây|phút|giờ|ngày|tuần|tháng|năm)\s*trước\b", s, flags=re.IGNORECASE):
         return True
     digits_cnt = sum(ch.isdigit() for ch in s)
     letters_cnt = sum(ch.isalpha() for ch in s)
